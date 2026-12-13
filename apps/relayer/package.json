@@ -1,0 +1,29 @@
+{
+  "name": "@pera/relayer",
+  "version": "0.1.0",
+  "description": "Base Sepolia mint worker. Its only secret is a gas key.",
+  "private": true,
+  "type": "module",
+  "exports": {
+    ".": {
+      "types": "./src/index.ts",
+      "default": "./src/index.ts"
+    }
+  },
+  "scripts": {
+    "typecheck": "tsc --noEmit -p tsconfig.json",
+    "dev": "tsx watch src/index.ts",
+    "start": "tsx src/index.ts"
+  },
+  "dependencies": {
+    "@pera/cctp": "workspace:*",
+    "@pera/core": "workspace:*",
+    "@pera/db": "workspace:*",
+    "tsx": "4.23.16",
+    "viem": "2.58.13",
+    "zod": "4.6.7"
+  },
+  "devDependencies": {
+    "typescript": "5.9.3"
+  }
+}

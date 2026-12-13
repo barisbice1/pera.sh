@@ -1,0 +1,28 @@
+{
+  "name": "pera.sh",
+  "private": true,
+  "version": "0.1.0",
+  "description": "pera: an ask-first agent wallet on Stellar testnet. Owner-held Privy wallets, an owner policy in front of every MCP tool call, and time-boxed auto grants.",
+  "packageManager": "pnpm@10.28.2",
+  "engines": {
+    "node": ">=22.19"
+  },
+  "type": "module",
+  "scripts": {
+    "typecheck": "pnpm -r --workspace-concurrency=4 run typecheck",
+    "test": "vitest run",
+    "test:watch": "vitest",
+    "test:live": "vitest run --config vitest.live.config.ts",
+    "dev:api": "pnpm --filter @pera/api dev",
+    "dev:relayer": "pnpm --filter @pera/relayer dev",
+    "dev:rs": "pnpm --filter @pera/resource-server dev",
+    "check:custody": "tsx scripts/check-no-custody.ts"
+  },
+  "devDependencies": {
+    "@types/node": "22.20.8",
+    "fast-check": "4.11.0",
+    "tsx": "4.23.16",
+    "typescript": "5.9.3",
+    "vitest": "5.1.2"
+  }
+}

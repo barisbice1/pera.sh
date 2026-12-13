@@ -1,0 +1,39 @@
+{
+  "name": "@pera/api",
+  "version": "0.1.0",
+  "description": "pera API: dashboard REST, /mcp, SSE, jobs.",
+  "private": true,
+  "type": "module",
+  "exports": {
+    ".": {
+      "types": "./src/index.ts",
+      "default": "./src/index.ts"
+    }
+  },
+  "scripts": {
+    "typecheck": "tsc --noEmit -p tsconfig.json",
+    "dev": "tsx watch src/index.ts",
+    "start": "tsx src/index.ts"
+  },
+  "dependencies": {
+    "@fastify/cors": "11.4.3",
+    "@modelcontextprotocol/fastify": "2.0.1",
+    "@modelcontextprotocol/server": "2.5.0",
+    "@pera/cctp": "workspace:*",
+    "@pera/core": "workspace:*",
+    "@pera/db": "workspace:*",
+    "@pera/policy": "workspace:*",
+    "@pera/privy": "workspace:*",
+    "@pera/stellar": "workspace:*",
+    "@pera/swap": "workspace:*",
+    "@pera/x402": "workspace:*",
+    "@stellar/stellar-sdk": "17.5.0",
+    "fastify": "5.12.9",
+    "pino": "10.4.0",
+    "tsx": "4.23.16",
+    "zod": "4.6.7"
+  },
+  "devDependencies": {
+    "typescript": "5.9.3"
+  }
+}

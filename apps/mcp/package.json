@@ -1,0 +1,28 @@
+{
+  "name": "pera-mcp",
+  "version": "0.1.0",
+  "description": "stdio MCP server for pera (Stellar testnet agent wallet): forwards tools/list and tools/call to the remote /mcp endpoint with your PERA_TOKEN.",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "typecheck": "tsc --noEmit -p tsconfig.json",
+    "build": "tsc -p tsconfig.build.json"
+  },
+  "dependencies": {
+    "@modelcontextprotocol/client": "2.5.0",
+    "@modelcontextprotocol/server": "2.5.0"
+  },
+  "devDependencies": {
+    "typescript": "5.9.3"
+  },
+  "bin": {
+    "pera-mcp": "./dist/index.js"
+  },
+  "files": [
+    "dist",
+    "README.md"
+  ],
+  "engines": {
+    "node": ">=22"
+  }
+}

@@ -1,0 +1,24 @@
+{
+  "name": "@pera/cannot-do",
+  "version": "0.1.0",
+  "description": "'What the agent cannot do' suite and report generator (SOW \u00a76.1, D3.4).",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "typecheck": "tsc --noEmit -p tsconfig.json"
+  },
+  "dependencies": {
+    "@pera/api": "workspace:*",
+    "@pera/cctp": "workspace:*",
+    "@pera/core": "workspace:*",
+    "@pera/db": "workspace:*",
+    "@pera/policy": "workspace:*",
+    "@pera/privy": "workspace:*",
+    "@pera/stellar": "workspace:*",
+    "@pera/swap": "workspace:*",
+    "@pera/x402": "workspace:*"
+  },
+  "devDependencies": {
+    "typescript": "5.9.3"
+  }
+}

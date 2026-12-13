@@ -1,0 +1,44 @@
+{
+  "name": "@pera/core",
+  "version": "0.1.0",
+  "description": "Shared constants, types, amounts, config, logging. Browser-safe subpaths: types, constants, amount, errors, explorer.",
+  "private": true,
+  "type": "module",
+  "exports": {
+    ".": {
+      "types": "./src/index.ts",
+      "default": "./src/index.ts"
+    },
+    "./types": {
+      "types": "./src/types.ts",
+      "default": "./src/types.ts"
+    },
+    "./constants": {
+      "types": "./src/constants.ts",
+      "default": "./src/constants.ts"
+    },
+    "./amount": {
+      "types": "./src/amount.ts",
+      "default": "./src/amount.ts"
+    },
+    "./errors": {
+      "types": "./src/errors.ts",
+      "default": "./src/errors.ts"
+    },
+    "./explorer": {
+      "types": "./src/explorer.ts",
+      "default": "./src/explorer.ts"
+    }
+  },
+  "scripts": {
+    "typecheck": "tsc --noEmit -p tsconfig.json"
+  },
+  "dependencies": {
+    "@stellar/stellar-sdk": "17.5.0",
+    "pino": "10.4.0",
+    "zod": "4.6.7"
+  },
+  "devDependencies": {
+    "typescript": "5.9.3"
+  }
+}
