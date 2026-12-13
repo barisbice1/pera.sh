@@ -1,0 +1,196 @@
+import { BASE_SEPOLIA } from "@pera/core/constants";
+import { custom, decodeFunctionData, encodeAbiParameters, encodeErrorResult, parseAbi, toFunctionSelector, type Hex } from "viem";
+import { toAccount } from "viem/accounts";
+import { describe, expect, it } from "vitest";
+import { plainBurn } from "../fixtures/load";
+import { createBaseMinter, MESSAGE_TRANSMITTER_V2_ABI } from "./evm";
+
+const recorded = plainBurn().response.messages[0]!;
+const MESSAGE = recorded.message as Hex;
+const ATTESTATION = recorded.attestation as Hex;
+const NONCE = recorded.eventNonce as Hex;
+const TX_HASH: Hex = `0x${"ab".repeat(32)}`;
+const GAS_ADDRESS = "0x1111111111111111111111111111111111111111";
+
+/** A gas account whose signer returns a placeholder; the mock chain never checks signatures. */
+const account = toAccount({
+  address: GAS_ADDRESS,
+  signMessage: async () => {
+    throw new Error("not used");
+  },
+  signTransaction: async () => "0x02f86b8301",
+  signTypedData: async () => {
+    throw new Error("not used");
+  },
+});
+
+const rpcError = (code: number, message: string, data?: Hex) => Object.assign(new Error(message), { code, data });
+
+const block = {
+  number: "0x10",
+  hash: `0x${"11".repeat(32)}`,
+  parentHash: `0x${"22".repeat(32)}`,
+  timestamp: "0x6000",
+  baseFeePerGas: "0x3b9aca00",
+  gasLimit: "0x1c9c380",
+  gasUsed: "0x0",
+  transactions: [],
+  miner: `0x${"00".repeat(20)}`,
+  difficulty: "0x0",
+  extraData: "0x",
+  logsBloom: `0x${"00".repeat(256)}`,
+  nonce: "0x0000000000000000",
+  receiptsRoot: `0x${"00".repeat(32)}`,
+  sha3Uncles: `0x${"00".repeat(32)}`,
+  size: "0x0",
+  stateRoot: `0x${"00".repeat(32)}`,
+  totalDifficulty: "0x0",
+  transactionsRoot: `0x${"00".repeat(32)}`,
+  uncles: [],
+};
+
+/** Minimal Base Sepolia JSON-RPC: MessageTransmitterV2 calls are decoded and answered from `state`. */
+function mockChain(state: { used?: boolean; revertReason?: string; receipt?: "success" | "reverted" | "never"; down?: boolean }) {
+  const calls: Array<{ method: string; params: unknown }> = [];
+  const request = async ({ method, params }: { method: string; params?: unknown }): Promise<unknown> => {
+    calls.push({ method, params });
+    if (state.down) throw new Error("socket hang up");
+    switch (method) {
+      case "eth_chainId":
+        return "0x14a34";
+      case "eth_call": {
+        const [{ to, data }] = params as [{ to: string; data: Hex }];
+        expect(to.toLowerCase()).toBe(BASE_SEPOLIA.messageTransmitterV2.toLowerCase());
+        const call = decodeFunctionData({ abi: MESSAGE_TRANSMITTER_V2_ABI, data });
+        if (call.functionName === "usedNonces") return encodeAbiParameters([{ type: "uint256" }], [state.used ? 1n : 0n]);
+        if (state.revertReason) {
+          const revert = encodeErrorResult({ abi: parseAbi(["error Error(string)"]), errorName: "Error", args: [state.revertReason] });
+          throw rpcError(3, `execution reverted: ${state.revertReason}`, revert);
+        }
+        return encodeAbiParameters([{ type: "bool" }], [true]);
+      }
+      case "eth_fillTransaction":
+        throw rpcError(-32601, "method not found");
+      case "eth_getTransactionCount":
+        return "0x7";
+      case "eth_getBlockByNumber":
+        return block;
+      case "eth_maxPriorityFeePerGas":
+        return "0x3b9aca00";
+      case "eth_estimateGas":
+        return "0x30d40";
+      case "eth_sendRawTransaction":
+        return TX_HASH;
+      case "eth_blockNumber":
+        return "0x20";
+      case "eth_getTransactionByHash":
+        return null;
+      case "eth_getTransactionReceipt":
+        if (state.receipt === "never") return null;
+        return {
+          transactionHash: TX_HASH,
+          status: state.receipt === "reverted" ? "0x0" : "0x1",
+          blockNumber: "0x11",
+          blockHash: `0x${"33".repeat(32)}`,
+          cumulativeGasUsed: "0x1",
+          gasUsed: "0x1",
+          effectiveGasPrice: "0x1",
+          logs: [],
+          logsBloom: `0x${"00".repeat(256)}`,
+          from: GAS_ADDRESS,
+          to: BASE_SEPOLIA.messageTransmitterV2,
+          contractAddress: null,
+          transactionIndex: "0x0",
+          type: "0x2",
+        };
+      case "eth_getBalance":
+        return "0xde0b6b3a7640000";
+      default:
+        throw rpcError(-32601, `unexpected ${method}`);
+    }
+  };
+  const minter = createBaseMinter({
+    account,
+    rpcUrl: "https://sepolia.base.org",
+    transport: custom({ request }, { retryCount: 0 }),
+    pollingIntervalMs: 5,
+    receiptTimeoutMs: 100,
+  });
+  const methods = () => calls.map((c) => c.method);
+  return { minter, calls, methods };
+}
+
+describe("MESSAGE_TRANSMITTER_V2_ABI", () => {
+  it("has the selectors of MessageTransmitterV2", () => {
+    expect(toFunctionSelector(MESSAGE_TRANSMITTER_V2_ABI[0])).toBe("0x57ecfd28"); // receiveMessage(bytes,bytes)
+    expect(toFunctionSelector(MESSAGE_TRANSMITTER_V2_ABI[1])).toBe("0xfeb61724"); // usedNonces(bytes32)
+  });
+});
+
+describe("createBaseMinter", () => {
+  it("exposes the gas account address", () => {
+    expect(mockChain({}).minter.address).toBe(GAS_ADDRESS);
+  });
+
+  it("reads usedNonces", async () => {
+    expect(await mockChain({ used: true }).minter.isNonceUsed(NONCE)).toBe(true);
+    const fresh = mockChain({ used: false });
+    expect(await fresh.minter.isNonceUsed(NONCE)).toBe(false);
+    const call = fresh.calls.find((c) => c.method === "eth_call")!;
+    const [{ data }] = call.params as [{ data: Hex }];
+    expect(decodeFunctionData({ abi: MESSAGE_TRANSMITTER_V2_ABI, data }).args).toEqual([NONCE]);
+    await expect(fresh.minter.isNonceUsed("0x1234")).rejects.toMatchObject({ code: "invalid_bytes32" });
+  });
+
+  it("simulates, sends and waits for the receiveMessage receipt", async () => {
+    const chain = mockChain({ receipt: "success" });
+    expect(await chain.minter.receiveMessage(MESSAGE, ATTESTATION)).toEqual({ txHash: TX_HASH, status: "success" });
+    expect(chain.methods()[0]).toBe("eth_call");
+    expect(chain.methods()).toContain("eth_sendRawTransaction");
+    const sim = chain.calls[0]!.params as [{ data: Hex }];
+    expect(decodeFunctionData({ abi: MESSAGE_TRANSMITTER_V2_ABI, data: sim[0].data }).args).toEqual([MESSAGE, ATTESTATION]);
+  });
+
+  it("reports reverted and pending receipts", async () => {
+    expect((await mockChain({ receipt: "reverted" }).minter.receiveMessage(MESSAGE, ATTESTATION)).status).toBe("reverted");
+    expect(await mockChain({ receipt: "never" }).minter.receiveMessage(MESSAGE, ATTESTATION)).toEqual({ txHash: TX_HASH, status: "pending" });
+  });
+
+  it("does not send when the nonce is already used", async () => {
+    const chain = mockChain({ revertReason: "Nonce already used" });
+    await expect(chain.minter.receiveMessage(MESSAGE, ATTESTATION)).rejects.toMatchObject({ code: "cctp_nonce_used", details: { nonce: NONCE } });
+    expect(chain.methods()).not.toContain("eth_sendRawTransaction");
+  });
+
+  it("does not send when the simulation reverts for another reason", async () => {
+    const chain = mockChain({ revertReason: "Invalid signature: not attester" });
+    await expect(chain.minter.receiveMessage(MESSAGE, ATTESTATION)).rejects.toMatchObject({
+      code: "mint_reverted",
+      details: { reason: "Invalid signature: not attester" },
+    });
+    expect(chain.methods()).not.toContain("eth_sendRawTransaction");
+  });
+
+  it("rejects malformed or foreign messages before any RPC call", async () => {
+    const chain = mockChain({});
+    // Same message with destinationDomain (bytes 8-12) rewritten to 0 (Ethereum Sepolia).
+    const foreign = `${MESSAGE.slice(0, 2 + 16)}00000000${MESSAGE.slice(2 + 24)}` as Hex;
+    await expect(chain.minter.receiveMessage(foreign, ATTESTATION)).rejects.toMatchObject({ code: "cctp_wrong_destination" });
+    await expect(chain.minter.receiveMessage(MESSAGE, "0x1234")).rejects.toMatchObject({ code: "cctp_attestation_malformed" });
+    await expect(chain.minter.receiveMessage("0xzz" as Hex, ATTESTATION)).rejects.toMatchObject({ code: "cctp_message_malformed" });
+    await expect(chain.minter.receiveMessage("0x00" as Hex, ATTESTATION)).rejects.toMatchObject({ code: "cctp_message_malformed" });
+    expect(chain.calls).toEqual([]);
+  });
+
+  it("reads the gas balance and maps RPC failures", async () => {
+    expect(await mockChain({}).minter.gasBalance()).toBe(10n ** 18n);
+    const down = mockChain({ down: true });
+    await expect(down.minter.gasBalance()).rejects.toMatchObject({ code: "base_rpc_error" });
+    await expect(down.minter.isNonceUsed(NONCE)).rejects.toMatchObject({ code: "base_rpc_error" });
+    await expect(down.minter.receiveMessage(MESSAGE, ATTESTATION)).rejects.toMatchObject({ code: "base_rpc_error" });
+  });
+
+  it("requires an http(s) RPC URL", () => {
+    expect(() => createBaseMinter({ account, rpcUrl: "sepolia.base.org" })).toThrow(expect.objectContaining({ code: "invalid_rpc_url" }));
+  });
+});
