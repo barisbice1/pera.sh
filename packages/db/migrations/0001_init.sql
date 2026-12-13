@@ -120,7 +120,7 @@ create table approvals (
   operation_id       text not null unique,
   status             text not null default 'pending'
                      check (status in ('pending', 'preparing', 'awaiting_signature', 'submitting', 'succeeded',
-                                       'failed', 'denied', 'rejected', 'expired')),
+                                       'failed', 'unknown', 'denied', 'rejected', 'expired')),
   step               integer not null default 0 check (step >= 0),
   card               jsonb not null check (jsonb_typeof(card) = 'object'),
   signing            jsonb,

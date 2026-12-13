@@ -24,6 +24,7 @@ export const APPROVAL_STATUSES = [
   "submitting",
   "succeeded",
   "failed",
+  "unknown",
   "denied",
   "rejected",
   "expired",
@@ -32,7 +33,7 @@ export type ApprovalStatus = (typeof APPROVAL_STATUSES)[number];
 
 /** Approvals still waiting on the owner or in flight; they count towards MAX_PENDING_APPROVALS. */
 export const OPEN_APPROVAL_STATUSES = ["pending", "preparing", "awaiting_signature", "submitting"] as const satisfies readonly ApprovalStatus[];
-export const TERMINAL_APPROVAL_STATUSES = ["succeeded", "failed", "denied", "rejected", "expired"] as const satisfies readonly ApprovalStatus[];
+export const TERMINAL_APPROVAL_STATUSES = ["succeeded", "failed", "unknown", "denied", "rejected", "expired"] as const satisfies readonly ApprovalStatus[];
 
 /**
  * Allowed transitions (plan 5.5): pending → preparing → awaiting_signature → submitting → succeeded | failed;
@@ -41,15 +42,17 @@ export const TERMINAL_APPROVAL_STATUSES = ["succeeded", "failed", "denied", "rej
  * cannot be built); preparing | awaiting_signature → pending (startup reconciliation, tx_bad_seq);
  * pending | awaiting_signature → rejected | expired. Two additions to the plan's list: submitting → pending
  * (tx_bad_seq reported at submit) and preparing → failed (an earlier step is on chain and the next step
- * cannot be rebuilt). Terminal statuses have no exits.
+ * cannot be rebuilt). submitting → unknown: the network did not confirm in time; the spend stays counted
+ * and the outcome is looked up on chain later (plan 5.2). Terminal statuses have no exits.
  */
 export const APPROVAL_TRANSITIONS: Readonly<Record<ApprovalStatus, readonly ApprovalStatus[]>> = {
   pending: ["preparing", "rejected", "expired"],
   preparing: ["awaiting_signature", "pending", "denied", "failed"],
   awaiting_signature: ["submitting", "preparing", "pending", "failed", "rejected", "expired"],
-  submitting: ["succeeded", "failed", "awaiting_signature", "pending"],
+  submitting: ["succeeded", "failed", "unknown", "awaiting_signature", "pending"],
   succeeded: [],
   failed: [],
+  unknown: [],
   denied: [],
   rejected: [],
   expired: [],
