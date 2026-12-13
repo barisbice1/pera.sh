@@ -31,8 +31,10 @@ export {
 export { PaywallError, QUOTE_TIMEOUT_MS, quoteX402, type QuoteOptions, type ResourceInfo, type X402Quote } from "./quote";
 export { guardAuthEntryPreimage, type AuthEntryExpectation, type GuardedAuthEntry } from "./guard";
 export {
+  createGuardedStellarSigner,
   createOwnerStellarSigner,
   createPrivyStellarSigner,
+  type GuardedStellarSignerOptions,
   type OwnerSigningRequest,
   type OwnerStellarSigner,
   type OwnerStellarSignerOptions,

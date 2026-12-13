@@ -46,6 +46,39 @@ const toResult = (address: string, sig: Uint8Array): SignAuthEntryResult => ({
   signerAddress: address,
 });
 
+export interface GuardedStellarSignerOptions {
+  /** The owner's Privy Stellar wallet address (G…). */
+  address: string;
+  guard: SignerGuard;
+  /**
+   * Signs the checked authorization: receives the guarded entry (preimage, sha256 hash computed here,
+   * expiration) and returns the owner's 64-byte signature of entry.hash as hex (0x optional) or bytes.
+   * The API passes its step signer here, so ask (owner's browser) and auto (Privy raw_sign) share one path.
+   */
+  sign: (entry: GuardedAuthEntry) => Promise<string | Uint8Array>;
+}
+
+/**
+ * ClientStellarSigner that checks the preimage with the guard, hashes it itself (no outside hash is
+ * ever signed), hands the checked entry to `sign` once and verifies the returned signature against the
+ * owner's key. One authorization per signer: a signed auth entry counts as spent.
+ */
+export function createGuardedStellarSigner(opts: GuardedStellarSignerOptions): ClientStellarSigner {
+  checkSigner(opts.address, opts.guard);
+  const { address, guard, sign } = opts;
+  let used = false;
+  const signAuthEntry: SignAuthEntry = async (authEntry, signOpts) => {
+    const entry = guardFor(address, guard, authEntry, signOpts);
+    if (used) throw new PeraError("x402_signature_limit", "This signer has already signed its one authorization.");
+    used = true;
+    const sig = parseSignature(await sign(entry));
+    verifySignature(address, entry, sig);
+    log.info({ owner: address, expiration: entry.signatureExpirationLedger, arm: entry.arm }, "x402 authorization signed");
+    return toResult(address, sig);
+  };
+  return { address, signAuthEntry };
+}
+
 export interface PrivyStellarSignerOptions {
   /** The owner's Privy Stellar wallet address (G…). */
   address: string;
@@ -65,19 +98,8 @@ export interface PrivyStellarSignerOptions {
  * counts as spent, so a second request is refused.
  */
 export function createPrivyStellarSigner(opts: PrivyStellarSignerOptions): ClientStellarSigner {
-  checkSigner(opts.address, opts.guard);
-  const { address, guard, rawSign } = opts;
-  let used = false;
-  const signAuthEntry: SignAuthEntry = async (authEntry, signOpts) => {
-    const entry = guardFor(address, guard, authEntry, signOpts);
-    if (used) throw new PeraError("x402_signature_limit", "This signer has already signed its one authorization.");
-    used = true;
-    const sig = parseSignature(await rawSign(entry.hashHex));
-    verifySignature(address, entry, sig);
-    log.info({ owner: address, expiration: entry.signatureExpirationLedger, arm: entry.arm }, "x402 authorization signed (auto)");
-    return toResult(address, sig);
-  };
-  return { address, signAuthEntry };
+  const { rawSign } = opts;
+  return createGuardedStellarSigner({ address: opts.address, guard: opts.guard, sign: (entry) => rawSign(entry.hashHex) });
 }
 
 /** What the dashboard signs in the ask flow (plan 5.5: {kind, preimage, hash}). */

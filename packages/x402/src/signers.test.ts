@@ -2,7 +2,7 @@ import { createHash } from "node:crypto";
 import { USDC, isPeraError } from "@pera/core";
 import { Address, Keypair, Networks, hash, nativeToScVal, xdr } from "@stellar/stellar-sdk";
 import { describe, expect, it } from "vitest";
-import { createOwnerStellarSigner, createPrivyStellarSigner, type SignerGuard } from "./signers";
+import { createGuardedStellarSigner, createOwnerStellarSigner, createPrivyStellarSigner, type SignerGuard } from "./signers";
 
 const ownerKp = Keypair.random();
 const owner = ownerKp.publicKey();
@@ -149,5 +149,37 @@ describe("createOwnerStellarSigner (ask)", () => {
     const signing = signer.signAuthEntry(preimage({ amount: 1n }));
     expect(await codeOf(signing)).toBe("x402_guard");
     expect(await codeOf(signer.nextSigningRequest())).toBe("x402_guard");
+  });
+});
+
+describe("createGuardedStellarSigner", () => {
+  it("hands the checked entry (preimage, hash, expiration) to sign and verifies the result", async () => {
+    const seen: { preimageXdr: string; hashHex: string; expiration: number }[] = [];
+    const signer = createGuardedStellarSigner({
+      address: owner,
+      guard,
+      sign: async (entry) => {
+        seen.push({ preimageXdr: entry.preimageXdr, hashHex: entry.hashHex, expiration: entry.signatureExpirationLedger });
+        return ownerKp.sign(entry.hash);
+      },
+    });
+    const p = preimage();
+    const out = await signer.signAuthEntry(p, { address: owner });
+    expect(seen).toEqual([{ preimageXdr: p, hashHex: sha(p).toString("hex"), expiration: 1990 }]);
+    expect(out.signerAddress).toBe(owner);
+    expect(await codeOf(signer.signAuthEntry(p))).toBe("x402_signature_limit");
+  });
+
+  it("never calls sign for a preimage the guard refuses", async () => {
+    let calls = 0;
+    const signer = createGuardedStellarSigner({ address: owner, guard, sign: async (entry) => (calls++, ownerKp.sign(entry.hash)) });
+    expect(await codeOf(signer.signAuthEntry(preimage({ amount: 250001n })))).toBe("x402_guard");
+    expect(calls).toBe(0);
+  });
+
+  it("rejects a signature by another key", async () => {
+    const other = Keypair.random();
+    const signer = createGuardedStellarSigner({ address: owner, guard, sign: async (entry) => other.sign(entry.hash) });
+    expect(await codeOf(signer.signAuthEntry(preimage()))).toBe("x402_signature_invalid");
   });
 });
