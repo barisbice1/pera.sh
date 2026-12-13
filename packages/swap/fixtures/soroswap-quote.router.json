@@ -1,0 +1,30 @@
+{
+  "assetIn": "CDLZFC3SYJYDZT7K67VZ75HPJVIEUVNIXF47ZG2FB2RMQQVU2HHGCYSC",
+  "assetOut": "CB3TLW74NBIOT3BUWOZ3TUM6RFDF6A4GVIRUQRQZABG5KPOUL4JJOV2F",
+  "amountIn": "10000000",
+  "amountOut": "1226363",
+  "otherAmountThreshold": "1220231",
+  "tradeType": "EXACT_IN",
+  "priceImpactPct": "0.08",
+  "platform": "router",
+  "rawTrade": {
+    "amountIn": "10000000",
+    "amountOutMin": "1220231",
+    "path": [
+      "CDLZFC3SYJYDZT7K67VZ75HPJVIEUVNIXF47ZG2FB2RMQQVU2HHGCYSC",
+      "CB3TLW74NBIOT3BUWOZ3TUM6RFDF6A4GVIRUQRQZABG5KPOUL4JJOV2F"
+    ]
+  },
+  "routePlan": [
+    {
+      "swapInfo": {
+        "protocol": "soroswap",
+        "path": [
+          "CDLZFC3SYJYDZT7K67VZ75HPJVIEUVNIXF47ZG2FB2RMQQVU2HHGCYSC",
+          "CB3TLW74NBIOT3BUWOZ3TUM6RFDF6A4GVIRUQRQZABG5KPOUL4JJOV2F"
+        ]
+      },
+      "percent": "100"
+    }
+  ]
+}

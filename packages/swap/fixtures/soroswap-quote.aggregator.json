@@ -1,0 +1,50 @@
+{
+  "assetIn": "CDLZFC3SYJYDZT7K67VZ75HPJVIEUVNIXF47ZG2FB2RMQQVU2HHGCYSC",
+  "assetOut": "CB3TLW74NBIOT3BUWOZ3TUM6RFDF6A4GVIRUQRQZABG5KPOUL4JJOV2F",
+  "amountIn": "10000000",
+  "amountOut": 1226363,
+  "otherAmountThreshold": 1220231,
+  "tradeType": "EXACT_IN",
+  "priceImpactPct": "0.08",
+  "platform": "aggregator",
+  "rawTrade": {
+    "amountIn": "9990000",
+    "amountOutMin": "1220231",
+    "distribution": [
+      {
+        "protocol_id": "soroswap",
+        "path": [
+          "CDLZFC3SYJYDZT7K67VZ75HPJVIEUVNIXF47ZG2FB2RMQQVU2HHGCYSC",
+          "CB3TLW74NBIOT3BUWOZ3TUM6RFDF6A4GVIRUQRQZABG5KPOUL4JJOV2F"
+        ],
+        "parts": 10,
+        "is_exact_in": true,
+        "poolIds": ["CDVAIOYHCD4RUSLQNVFI7RIZBFT2JZMJWM4RTOLQZQXL4QAVXU5RFKDB"],
+        "share": "9990000",
+        "hops": [
+          {
+            "poolId": "CDVAIOYHCD4RUSLQNVFI7RIZBFT2JZMJWM4RTOLQZQXL4QAVXU5RFKDB",
+            "protocol": "soroswap",
+            "tokenIn": "CDLZFC3SYJYDZT7K67VZ75HPJVIEUVNIXF47ZG2FB2RMQQVU2HHGCYSC",
+            "tokenOut": "CB3TLW74NBIOT3BUWOZ3TUM6RFDF6A4GVIRUQRQZABG5KPOUL4JJOV2F",
+            "amountIn": "9990000",
+            "amountOut": "1226363",
+            "feeBps": 30
+          }
+        ]
+      }
+    ]
+  },
+  "routePlan": [
+    {
+      "swapInfo": {
+        "protocol": "soroswap",
+        "path": [
+          "CDLZFC3SYJYDZT7K67VZ75HPJVIEUVNIXF47ZG2FB2RMQQVU2HHGCYSC",
+          "CB3TLW74NBIOT3BUWOZ3TUM6RFDF6A4GVIRUQRQZABG5KPOUL4JJOV2F"
+        ]
+      },
+      "percent": "100"
+    }
+  ]
+}

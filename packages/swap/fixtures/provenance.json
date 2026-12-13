@@ -1,0 +1,13 @@
+{
+  "_rechecked": "2026-12-13 20:00 UTC: excerpt deep-equal to the live api-json; tokens, contract ids and the 401 body identical to live; router/aggregator swap specs identical to a fresh on-chain read.",
+  "soroswap-openapi-excerpt.json": "Excerpt of https://api.soroswap.finance/api-json (OpenAPI 3.0.0, fetched 2026-12-13): /quote, /quote/build, /api/tokens, /api/{network}/{contractName}, QuoteDto, BuildQuoteDto; plus quoted lines from docs.soroswap.finance and soroswap/core.",
+  "soroswap-tokens.testnet.json": "Live GET https://api.soroswap.finance/api/tokens, 2026-12-13 (public route).",
+  "soroswap-contracts.testnet.json": "Live GET https://api.soroswap.finance/api/testnet/{router,aggregator,factory}, 2026-12-13 (public route); one response body per name.",
+  "soroswap-error-401.json": "Live POST https://api.soroswap.finance/quote?network=testnet without Authorization, 2026-12-13.",
+  "soroswap-contract-specs.testnet.json": "On-chain contract specs of the testnet router and aggregator, read 2026-12-13 via Soroban RPC getContractWasmByContractId + contract.Spec.fromWasm.",
+  "soroswap-router-swap.testnet.json": "Unsigned router swap_exact_tokens_for_tokens tx, simulated on testnet with recording auth and assembled, 2026-12-13. Owner is a Friendbot-funded public key with no known secret; nothing was signed or submitted.",
+  "soroswap-aggregator-swap.testnet.json": "Unsigned aggregator v3 swap_exact_in tx, simulated and assembled the same way, 2026-12-13.",
+  "soroswap-quote.router.json": "Synthetic: the 'Regular Quote Response' schema of POST /quote (platform router), amounts from router_get_amounts_out on testnet, string amounts as in the BuildQuoteDto examples.",
+  "soroswap-quote.aggregator.json": "Synthetic: the same schema with platform aggregator; amountOut and otherAmountThreshold as JSON numbers, as the schema (number) and example (9067253) allow.",
+  "horizon-strict-send.xlm-usdc.json": "Live GET https://horizon-testnet.stellar.org/paths/strict-send?source_asset_type=native&source_amount=10&destination_assets=USDC:GBBD47IF6LWK7P7MDEVSCWR7DPUWV3NY3DTQEVFL4NAT4AQH3ZLLFLA5, 2026-12-13."
+}

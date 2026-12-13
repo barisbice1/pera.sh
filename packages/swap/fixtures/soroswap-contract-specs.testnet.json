@@ -1,0 +1,578 @@
+{
+  "source": "Soroban RPC getContractWasmByContractId + contract.Spec.fromWasm (stellar-sdk 17.5.0)",
+  "rpc": "https://soroban-testnet.stellar.org",
+  "fetchedAt": "2026-12-13T17:29:50.899Z",
+  "contracts": {
+    "router": {
+      "id": "CCJUD55AG6W5HAI5LRVNKAE5WDP5XGZBUDS5WNTIVDU7O264UZZE7BRD",
+      "functions": [
+        {
+          "name": "initialize",
+          "inputs": [
+            {
+              "name": "factory",
+              "type": "Address"
+            }
+          ],
+          "output": "Result<(), CombinedRouterError>"
+        },
+        {
+          "name": "add_liquidity",
+          "inputs": [
+            {
+              "name": "token_a",
+              "type": "Address"
+            },
+            {
+              "name": "token_b",
+              "type": "Address"
+            },
+            {
+              "name": "amount_a_desired",
+              "type": "I128"
+            },
+            {
+              "name": "amount_b_desired",
+              "type": "I128"
+            },
+            {
+              "name": "amount_a_min",
+              "type": "I128"
+            },
+            {
+              "name": "amount_b_min",
+              "type": "I128"
+            },
+            {
+              "name": "to",
+              "type": "Address"
+            },
+            {
+              "name": "deadline",
+              "type": "U64"
+            }
+          ],
+          "output": "Result<(I128, I128, I128), CombinedRouterError>"
+        },
+        {
+          "name": "remove_liquidity",
+          "inputs": [
+            {
+              "name": "token_a",
+              "type": "Address"
+            },
+            {
+              "name": "token_b",
+              "type": "Address"
+            },
+            {
+              "name": "liquidity",
+              "type": "I128"
+            },
+            {
+              "name": "amount_a_min",
+              "type": "I128"
+            },
+            {
+              "name": "amount_b_min",
+              "type": "I128"
+            },
+            {
+              "name": "to",
+              "type": "Address"
+            },
+            {
+              "name": "deadline",
+              "type": "U64"
+            }
+          ],
+          "output": "Result<(I128, I128), CombinedRouterError>"
+        },
+        {
+          "name": "swap_exact_tokens_for_tokens",
+          "inputs": [
+            {
+              "name": "amount_in",
+              "type": "I128"
+            },
+            {
+              "name": "amount_out_min",
+              "type": "I128"
+            },
+            {
+              "name": "path",
+              "type": "Vec<Address>"
+            },
+            {
+              "name": "to",
+              "type": "Address"
+            },
+            {
+              "name": "deadline",
+              "type": "U64"
+            }
+          ],
+          "output": "Result<Vec<I128>, CombinedRouterError>"
+        },
+        {
+          "name": "swap_tokens_for_exact_tokens",
+          "inputs": [
+            {
+              "name": "amount_out",
+              "type": "I128"
+            },
+            {
+              "name": "amount_in_max",
+              "type": "I128"
+            },
+            {
+              "name": "path",
+              "type": "Vec<Address>"
+            },
+            {
+              "name": "to",
+              "type": "Address"
+            },
+            {
+              "name": "deadline",
+              "type": "U64"
+            }
+          ],
+          "output": "Result<Vec<I128>, CombinedRouterError>"
+        },
+        {
+          "name": "get_factory",
+          "inputs": [],
+          "output": "Result<Address, CombinedRouterError>"
+        },
+        {
+          "name": "router_pair_for",
+          "inputs": [
+            {
+              "name": "token_a",
+              "type": "Address"
+            },
+            {
+              "name": "token_b",
+              "type": "Address"
+            }
+          ],
+          "output": "Result<Address, CombinedRouterError>"
+        },
+        {
+          "name": "router_quote",
+          "inputs": [
+            {
+              "name": "amount_a",
+              "type": "I128"
+            },
+            {
+              "name": "reserve_a",
+              "type": "I128"
+            },
+            {
+              "name": "reserve_b",
+              "type": "I128"
+            }
+          ],
+          "output": "Result<I128, CombinedRouterError>"
+        },
+        {
+          "name": "router_get_amount_out",
+          "inputs": [
+            {
+              "name": "amount_in",
+              "type": "I128"
+            },
+            {
+              "name": "reserve_in",
+              "type": "I128"
+            },
+            {
+              "name": "reserve_out",
+              "type": "I128"
+            }
+          ],
+          "output": "Result<I128, CombinedRouterError>"
+        },
+        {
+          "name": "router_get_amount_in",
+          "inputs": [
+            {
+              "name": "amount_out",
+              "type": "I128"
+            },
+            {
+              "name": "reserve_in",
+              "type": "I128"
+            },
+            {
+              "name": "reserve_out",
+              "type": "I128"
+            }
+          ],
+          "output": "Result<I128, CombinedRouterError>"
+        },
+        {
+          "name": "router_get_amounts_out",
+          "inputs": [
+            {
+              "name": "amount_in",
+              "type": "I128"
+            },
+            {
+              "name": "path",
+              "type": "Vec<Address>"
+            }
+          ],
+          "output": "Result<Vec<I128>, CombinedRouterError>"
+        },
+        {
+          "name": "router_get_amounts_in",
+          "inputs": [
+            {
+              "name": "amount_out",
+              "type": "I128"
+            },
+            {
+              "name": "path",
+              "type": "Vec<Address>"
+            }
+          ],
+          "output": "Result<Vec<I128>, CombinedRouterError>"
+        },
+        {
+          "name": "sort_tokens",
+          "inputs": [
+            {
+              "name": "token_a",
+              "type": "Address"
+            },
+            {
+              "name": "token_b",
+              "type": "Address"
+            }
+          ],
+          "output": "Result<(Address, Address), SoroswapLibraryError>"
+        },
+        {
+          "name": "pair_for",
+          "inputs": [
+            {
+              "name": "factory",
+              "type": "Address"
+            },
+            {
+              "name": "token_a",
+              "type": "Address"
+            },
+            {
+              "name": "token_b",
+              "type": "Address"
+            }
+          ],
+          "output": "Result<Address, SoroswapLibraryError>"
+        },
+        {
+          "name": "get_reserves",
+          "inputs": [
+            {
+              "name": "factory",
+              "type": "Address"
+            },
+            {
+              "name": "token_a",
+              "type": "Address"
+            },
+            {
+              "name": "token_b",
+              "type": "Address"
+            }
+          ],
+          "output": "Result<(I128, I128), SoroswapLibraryError>"
+        },
+        {
+          "name": "quote",
+          "inputs": [
+            {
+              "name": "amount_a",
+              "type": "I128"
+            },
+            {
+              "name": "reserve_a",
+              "type": "I128"
+            },
+            {
+              "name": "reserve_b",
+              "type": "I128"
+            }
+          ],
+          "output": "Result<I128, SoroswapLibraryError>"
+        },
+        {
+          "name": "get_amount_out",
+          "inputs": [
+            {
+              "name": "amount_in",
+              "type": "I128"
+            },
+            {
+              "name": "reserve_in",
+              "type": "I128"
+            },
+            {
+              "name": "reserve_out",
+              "type": "I128"
+            }
+          ],
+          "output": "Result<I128, SoroswapLibraryError>"
+        },
+        {
+          "name": "get_amount_in",
+          "inputs": [
+            {
+              "name": "amount_out",
+              "type": "I128"
+            },
+            {
+              "name": "reserve_in",
+              "type": "I128"
+            },
+            {
+              "name": "reserve_out",
+              "type": "I128"
+            }
+          ],
+          "output": "Result<I128, SoroswapLibraryError>"
+        },
+        {
+          "name": "get_amounts_out",
+          "inputs": [
+            {
+              "name": "factory",
+              "type": "Address"
+            },
+            {
+              "name": "amount_in",
+              "type": "I128"
+            },
+            {
+              "name": "path",
+              "type": "Vec<Address>"
+            }
+          ],
+          "output": "Result<Vec<I128>, SoroswapLibraryError>"
+        },
+        {
+          "name": "get_amounts_in",
+          "inputs": [
+            {
+              "name": "factory",
+              "type": "Address"
+            },
+            {
+              "name": "amount_out",
+              "type": "I128"
+            },
+            {
+              "name": "path",
+              "type": "Vec<Address>"
+            }
+          ],
+          "output": "Result<Vec<I128>, SoroswapLibraryError>"
+        }
+      ]
+    },
+    "aggregator": {
+      "id": "CAFVGNF7WOVWGNGHHKDH2V7BR7FNPTHI46DNYVN4MGLZB4CS7QTRMXZ2",
+      "functions": [
+        {
+          "name": "pause",
+          "inputs": [],
+          "output": ""
+        },
+        {
+          "name": "sweep",
+          "inputs": [
+            {
+              "name": "token",
+              "type": "Address"
+            }
+          ],
+          "output": "I128"
+        },
+        {
+          "name": "config",
+          "inputs": [],
+          "output": "Config"
+        },
+        {
+          "name": "unpause",
+          "inputs": [],
+          "output": ""
+        },
+        {
+          "name": "upgrade",
+          "inputs": [
+            {
+              "name": "wasm_hash",
+              "type": "BytesN<32>"
+            }
+          ],
+          "output": ""
+        },
+        {
+          "name": "set_fees",
+          "inputs": [
+            {
+              "name": "protocol_bps",
+              "type": "U32"
+            },
+            {
+              "name": "min_partner_bps",
+              "type": "U32"
+            }
+          ],
+          "output": ""
+        },
+        {
+          "name": "set_routers",
+          "inputs": [
+            {
+              "name": "soroswap_router",
+              "type": "Address"
+            },
+            {
+              "name": "aqua_router",
+              "type": "Address"
+            }
+          ],
+          "output": ""
+        },
+        {
+          "name": "accept_admin",
+          "inputs": [],
+          "output": ""
+        },
+        {
+          "name": "set_treasury",
+          "inputs": [
+            {
+              "name": "treasury",
+              "type": "Address"
+            }
+          ],
+          "output": ""
+        },
+        {
+          "name": "__constructor",
+          "inputs": [
+            {
+              "name": "admin",
+              "type": "Address"
+            },
+            {
+              "name": "treasury",
+              "type": "Address"
+            },
+            {
+              "name": "protocol_bps",
+              "type": "U32"
+            },
+            {
+              "name": "min_partner_bps",
+              "type": "U32"
+            },
+            {
+              "name": "soroswap_router",
+              "type": "Address"
+            },
+            {
+              "name": "aqua_router",
+              "type": "Address"
+            }
+          ],
+          "output": ""
+        },
+        {
+          "name": "swap_exact_in",
+          "inputs": [
+            {
+              "name": "user",
+              "type": "Address"
+            },
+            {
+              "name": "token_in",
+              "type": "Address"
+            },
+            {
+              "name": "amount_in",
+              "type": "I128"
+            },
+            {
+              "name": "token_out",
+              "type": "Address"
+            },
+            {
+              "name": "min_out",
+              "type": "I128"
+            },
+            {
+              "name": "routes",
+              "type": "Vec<Route>"
+            },
+            {
+              "name": "partner",
+              "type": "Option<Partner>"
+            }
+          ],
+          "output": "I128"
+        },
+        {
+          "name": "swap_exact_out",
+          "inputs": [
+            {
+              "name": "user",
+              "type": "Address"
+            },
+            {
+              "name": "token_in",
+              "type": "Address"
+            },
+            {
+              "name": "max_in",
+              "type": "I128"
+            },
+            {
+              "name": "token_out",
+              "type": "Address"
+            },
+            {
+              "name": "amount_out",
+              "type": "I128"
+            },
+            {
+              "name": "routes",
+              "type": "Vec<Route>"
+            },
+            {
+              "name": "partner",
+              "type": "Option<Partner>"
+            }
+          ],
+          "output": "I128"
+        },
+        {
+          "name": "transfer_admin",
+          "inputs": [
+            {
+              "name": "new_admin",
+              "type": "Address"
+            }
+          ],
+          "output": ""
+        }
+      ]
+    }
+  }
+}

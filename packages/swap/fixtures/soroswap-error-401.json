@@ -1,0 +1,7 @@
+{
+  "statusCode": 401,
+  "error": "Unauthorized",
+  "code": "MISSING_CREDENTIAL",
+  "message": "Missing credential. Get an API key at https://console.soroswap.finance/register and send it as \"Authorization: Bearer sk_...\"",
+  "registerUrl": "https://console.soroswap.finance/register"
+}

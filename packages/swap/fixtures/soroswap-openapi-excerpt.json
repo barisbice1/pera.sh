@@ -1,0 +1,1179 @@
+{
+  "source": "https://api.soroswap.finance/api-json",
+  "fetchedAt": "2026-12-13",
+  "openapi": "3.0.0",
+  "info": {
+    "title": "Soroswap API",
+    "version": "1.0"
+  },
+  "securitySchemes": {
+    "bearer": {
+      "scheme": "bearer",
+      "bearerFormat": "JWT",
+      "type": "http"
+    }
+  },
+  "paths": {
+    "/quote": {
+      "post": {
+        "description": "\nCalculates the best price for a given swap by aggregating liquidity from multiple protocols on the Stellar blockchain.  \n\nIt finds the optimal path to execute the swap through the Soroswap Aggregator, splitting the trade across several routes to secure the best rate.  \n\n#### ⚡ Gasless Trustline Feature:\nThis feature lets your users open a trustline without needing to understand what a trustline is or how much it costs. Then, the /build endpoint will create the transaction with all the needed operations.\n\nWhen enabled, the Soroswap API will return a quote that includes an additional swap to purchase 0.5 XLM to cover the trustline creation cost. \n\nThe quote will also include the trustline cost expressed in both assetIn and assetOut, so you can display this information to the user if desired (see the response schema for details).\n\nOn mainnet, an EXACT_OUT quote against the Soroswap Aggregator delivers exactly `amountOut`. `amountIn` is the quoted input including the fee, and `otherAmountThreshold` (also `rawTrade.amountInMax`) is the most you can be charged once slippage is applied; whatever input the swap does not use is refunded in the same transaction. Each `rawTrade.distribution` entry carries its own `amountOut`, and these add up to `amountOut`. SDEX quotes and every testnet quote work the same way: an exact output behind a slipped maximum input.\n",
+        "operationId": "SwapController_quote",
+        "parameters": [
+          {
+            "name": "network",
+            "required": false,
+            "in": "query",
+            "description": "Network on which the operation will be performed",
+            "schema": {
+              "enum": [
+                "testnet",
+                "mainnet"
+              ],
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "description": "Data required to perform the swap",
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/QuoteDto"
+              },
+              "examples": {
+                "exactIn": {
+                  "value": {
+                    "assetIn": "CAS3J7GYLGXMF6TDJBBYYSE3HQ6BBSMLNUQ34T6TZMYMW2EVH34XOWMA",
+                    "assetOut": "CDTKPWPLOURQA2SGTKTUQOWRCBZEORB4BWBOMJ3D3ZTQQSGE5F6JBQLV",
+                    "amount": "10000000",
+                    "tradeType": "EXACT_IN",
+                    "protocols": [
+                      "soroswap",
+                      "aqua"
+                    ],
+                    "slippageBps": "50",
+                    "parts": 10,
+                    "maxHops": 2,
+                    "assetList": [
+                      "SOROSWAP",
+                      "STELLAR_EXPERT"
+                    ],
+                    "gaslessTrustline": "create"
+                  }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Found quote",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "oneOf": [
+                    {
+                      "title": "Regular Quote Response",
+                      "type": "object",
+                      "properties": {
+                        "assetIn": {
+                          "type": "string",
+                          "example": "CCW67TSZV3SSS2HXMBQ5JFGCKJNXKZM7UQUWUZPUTHXSTZLEO7SJMI75",
+                          "description": "Input asset contract address"
+                        },
+                        "assetOut": {
+                          "type": "string",
+                          "example": "CDTKPWPLOURQA2SGTKTUQOWRCBZEORB4BWBOMJ3D3ZTQQSGE5F6JBQLV",
+                          "description": "Output asset contract address"
+                        },
+                        "amountIn": {
+                          "type": "string",
+                          "example": "10000000",
+                          "description": "Expected input amount in stroops"
+                        },
+                        "amountOut": {
+                          "type": "string",
+                          "example": 9067253,
+                          "description": "Expected output amount in stroops"
+                        },
+                        "otherAmountThreshold": {
+                          "type": "number",
+                          "example": 9067253,
+                          "description": "Minimum output (exact_in) or maximum input (exact_out) considering slippage protection"
+                        },
+                        "tradeType": {
+                          "type": "string",
+                          "enum": [
+                            "EXACT_IN",
+                            "EXACT_OUT"
+                          ],
+                          "example": "EXACT_IN",
+                          "description": "Type of trade: EXACT_IN = input fixed; EXACT_OUT = output fixed"
+                        },
+                        "priceImpactPct": {
+                          "type": "string",
+                          "example": "0.50",
+                          "description": "Estimated price impact of the trade, as a percentage string"
+                        },
+                        "platform": {
+                          "type": "string",
+                          "enum": [
+                            "router",
+                            "aggregator",
+                            "sdex"
+                          ],
+                          "example": "aggregator",
+                          "description": "Indicates where the trade is routed: \"router\" (only Soroswap), \"aggregator\" (aggregating more DEXes on Soroban), or \"sdex\" (The Stellar Classic DEX"
+                        },
+                        "rawTrade": {
+                          "type": "object",
+                          "description": "Data needed to execute the trade; structure varies by platform. For \"aggregator\" quotes on mainnet, `amountIn` is the post-fee amount that gets routed and each `distribution` entry carries its `share` of it (shares add up to `amountIn`) plus `hops`, the venue, pool, tokens and amounts of every hop (`poolHash` on Aquarius hops). `protocol_id` names only the first hop's venue, so read venues from `hops`.",
+                          "example": {
+                            "amountIn": "9990000",
+                            "amountOutMin": "963312902408200487",
+                            "distribution": [
+                              {
+                                "protocol_id": "sushi",
+                                "path": [
+                                  "CCW67TSZV3SSS2HXMBQ5JFGCKJNXKZM7UQUWUZPUTHXSTZLEO7SJMI75",
+                                  "CBI7UCH5KGSVQRO5H4SUCZUTZABCITZLRHQQZTWL2TK4RZ72TAR6IHRV"
+                                ],
+                                "parts": 10,
+                                "is_exact_in": true,
+                                "poolIds": [
+                                  "CDMJRRH5MAJLB7T5SQAWQOOL7UJ3BABGTURSVKIE6AEDSXESDDJIBVCT"
+                                ],
+                                "share": "9990000",
+                                "hops": [
+                                  {
+                                    "poolId": "CDMJRRH5MAJLB7T5SQAWQOOL7UJ3BABGTURSVKIE6AEDSXESDDJIBVCT",
+                                    "protocol": "sushi",
+                                    "tokenIn": "CCW67TSZV3SSS2HXMBQ5JFGCKJNXKZM7UQUWUZPUTHXSTZLEO7SJMI75",
+                                    "tokenOut": "CBI7UCH5KGSVQRO5H4SUCZUTZABCITZLRHQQZTWL2TK4RZ72TAR6IHRV",
+                                    "amountIn": "9990000",
+                                    "amountOut": "973043293419438491",
+                                    "feeBps": 5
+                                  }
+                                ]
+                              }
+                            ]
+                          }
+                        },
+                        "routePlan": {
+                          "type": "array",
+                          "description": "Array of route steps (e.g., AMMs, pools) with associated splits and paths. The sum of the percentages should be 100.",
+                          "items": {
+                            "type": "object",
+                            "properties": {
+                              "swapInfo": {
+                                "type": "object",
+                                "properties": {
+                                  "protocol": {
+                                    "type": "string",
+                                    "example": "soroswap"
+                                  },
+                                  "path": {
+                                    "type": "array",
+                                    "items": {
+                                      "type": "string"
+                                    },
+                                    "example": [
+                                      "CCW67TSZV3SSS2HXMBQ5JFGCKJNXKZM7UQUWUZPUTHXSTZLEO7SJMI75",
+                                      "CD25MNVTZDL4Y3XBCPCJXGXATV5WUHHOWMYFF4YBEGU5FCPGMYTVG5JY",
+                                      "CDTKPWPLOURQA2SGTKTUQOWRCBZEORB4BWBOMJ3D3ZTQQSGE5F6JBQLV"
+                                    ]
+                                  }
+                                }
+                              },
+                              "percent": {
+                                "type": "string",
+                                "example": "100"
+                              }
+                            }
+                          }
+                        },
+                        "platformFee": {
+                          "type": "object",
+                          "properties": {
+                            "feeBps": {
+                              "type": "number",
+                              "example": 50
+                            },
+                            "feeAmount": {
+                              "type": "number",
+                              "example": 50000
+                            }
+                          },
+                          "description": "Platform fee details. Present only when your partner rate applies (see GET /partner); absent for protocol-only swaps."
+                        }
+                      }
+                    },
+                    {
+                      "title": "Gasless Trustline Swap Quote Response",
+                      "type": "object",
+                      "properties": {
+                        "assetIn": {
+                          "type": "string",
+                          "example": "CCW67TSZV3SSS2HXMBQ5JFGCKJNXKZM7UQUWUZPUTHXSTZLEO7SJMI75",
+                          "description": "Input asset contract address"
+                        },
+                        "assetOut": {
+                          "type": "string",
+                          "example": "CDTKPWPLOURQA2SGTKTUQOWRCBZEORB4BWBOMJ3D3ZTQQSGE5F6JBQLV",
+                          "description": "Output asset contract address"
+                        },
+                        "amountIn": {
+                          "type": "string",
+                          "example": "10000000",
+                          "description": "Expected input amount in stroops, including trustline costs"
+                        },
+                        "amountOut": {
+                          "type": "string",
+                          "example": "8567253",
+                          "description": "Expected amount user receives after trustline costs"
+                        },
+                        "otherAmountThreshold": {
+                          "type": "string",
+                          "example": "8467253",
+                          "description": "Minimum output (exact_in) or maximum input (exact_out) considering slippage protection and trustline costs"
+                        },
+                        "tradeType": {
+                          "type": "string",
+                          "example": "EXACT_IN",
+                          "description": "Type of trade: EXACT_IN = input fixed; EXACT_OUT = output fixed"
+                        },
+                        "priceImpactPct": {
+                          "type": "string",
+                          "example": "0.50",
+                          "description": "Estimated price impact of the trade, as a percentage string"
+                        },
+                        "platform": {
+                          "type": "string",
+                          "example": "sdex",
+                          "description": "Indicates where the trade is routed, for gasless trustline swaps, it will always be \"sdex\" (The Stellar Classic DEX)"
+                        },
+                        "gaslessTrustline": {
+                          "type": "string",
+                          "enum": [
+                            "create"
+                          ],
+                          "example": "create",
+                          "description": "Indicates if this is a gasless trustline swap quote. Only use this if you are sure that the user does not have a trustline for the output asset and if you have an sponsor account."
+                        },
+                        "rawTrade": {
+                          "type": "object",
+                          "description": "SDEX horizon path with trustline operation details",
+                          "properties": {
+                            "source_asset_type": {
+                              "type": "string",
+                              "example": "credit_alphanum12"
+                            },
+                            "source_amount": {
+                              "type": "string",
+                              "example": "10000000"
+                            },
+                            "destination_asset_type": {
+                              "type": "string",
+                              "example": "credit_alphanum12"
+                            },
+                            "destination_amount": {
+                              "type": "string",
+                              "example": "9067253"
+                            },
+                            "path": {
+                              "type": "array",
+                              "items": {
+                                "type": "object"
+                              }
+                            },
+                            "trustlineOperation": {
+                              "type": "object",
+                              "description": "Details for trustline repayment operation"
+                            },
+                            "netAmount": {
+                              "type": "string",
+                              "example": "8567253",
+                              "description": "Net amount after trustline costs"
+                            },
+                            "otherNetAmountThreshold": {
+                              "type": "string",
+                              "example": "8467253",
+                              "description": "Minimum net amount with slippage"
+                            }
+                          }
+                        },
+                        "trustlineInfo": {
+                          "type": "object",
+                          "properties": {
+                            "trustlineCostAssetIn": {
+                              "type": "string",
+                              "example": "0.5000000",
+                              "description": "Trustline cost in input asset terms"
+                            },
+                            "trustlineCostAssetOut": {
+                              "type": "string",
+                              "example": "0.5000000",
+                              "description": "Trustline cost in output asset terms"
+                            }
+                          },
+                          "description": "Trustline cost breakdown for UI display"
+                        },
+                        "routePlan": {
+                          "type": "array",
+                          "description": "Array of route steps with associated splits and paths. ",
+                          "items": {
+                            "type": "object",
+                            "properties": {
+                              "swapInfo": {
+                                "type": "object",
+                                "properties": {
+                                  "protocol": {
+                                    "type": "string",
+                                    "example": "sdex"
+                                  },
+                                  "path": {
+                                    "type": "array",
+                                    "items": {
+                                      "type": "string"
+                                    }
+                                  }
+                                }
+                              },
+                              "percent": {
+                                "type": "string",
+                                "example": "100"
+                              }
+                            }
+                          }
+                        }
+                      }
+                    }
+                  ]
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Error in input parameters or route not found"
+          },
+          "401": {
+            "description": "No credential, an invalid API key, or a valid JWT of a disabled account. Except for the disabled account, the answer carries `WWW-Authenticate` and a `registerUrl`."
+          },
+          "403": {
+            "description": "An expired or invalid JWT, or a valid credential without the required role."
+          }
+        },
+        "summary": "Quote",
+        "tags": [
+          "Quote"
+        ],
+        "security": [
+          {
+            "bearer": []
+          }
+        ]
+      }
+    },
+    "/quote/build": {
+      "post": {
+        "description": "\nBuilds an **unsigned XDR** for a quote.\n\nIf **Gasless Trustline Swap** is enabled, the XDR must be signed by both the user and the sponsor.\n\n#### ⚡ Gasless Trustline Flow\nWhen enabled, the transaction will include **all the operations required to perform the swap**, plus extra operations to:\n- 💰 **Buy 0.5 XLM** — The user purchases 0.5 XLM and sends it to the sponsor wallet.\n- 🛡 **Sponsor Trustline Reserve** — The sponsor wallet covers the reserve required to open the user’s trustline.\n\n> **Note:** The `gaslessTrustline` feature only works with a swap on the **Stellar Classic DEX**, and will be applied **only to the first swap for a specific user**.\n\nOn mainnet, an EXACT_OUT quote against the Soroswap Aggregator delivers exactly `amountOut`. `amountIn` is the quoted input including the fee, and `otherAmountThreshold` (also `rawTrade.amountInMax`) is the most you can be charged once slippage is applied; whatever input the swap does not use is refunded in the same transaction. Each `rawTrade.distribution` entry carries its own `amountOut`, and these add up to `amountOut`. SDEX quotes and every testnet quote work the same way: an exact output behind a slipped maximum input.\n",
+        "operationId": "SwapController_buildQuote",
+        "parameters": [
+          {
+            "name": "network",
+            "required": false,
+            "in": "query",
+            "description": "Network on which the operation will be performed",
+            "schema": {
+              "enum": [
+                "testnet",
+                "mainnet"
+              ],
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "description": "Data required to build the quote",
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/BuildQuoteDto"
+              },
+              "examples": {
+                "regularExactIn": {
+                  "value": {
+                    "quote": {
+                      "assetIn": "CCW67TSZV3SSS2HXMBQ5JFGCKJNXKZM7UQUWUZPUTHXSTZLEO7SJMI75",
+                      "assetOut": "CDTKPWPLOURQA2SGTKTUQOWRCBZEORB4BWBOMJ3D3ZTQQSGE5F6JBQLV",
+                      "amountIn": "10000000",
+                      "amountOut": "9067253",
+                      "otherAmountThreshold": "9067253",
+                      "tradeType": "EXACT_IN",
+                      "priceImpactPct": "0.50",
+                      "platform": "aggregator",
+                      "rawTrade": {
+                        "amountIn": "10000000",
+                        "amountOutMin": "9067253",
+                        "distribution": [
+                          {
+                            "protocol_id": "soroswap",
+                            "path": [
+                              "CCW67TSZV3SSS2HXMBQ5JFGCKJNXKZM7UQUWUZPUTHXSTZLEO7SJMI75",
+                              "CD25MNVTZDL4Y3XBCPCJXGXATV5WUHHOWMYFF4YBEGU5FCPGMYTVG5JY",
+                              "CDTKPWPLOURQA2SGTKTUQOWRCBZEORB4BWBOMJ3D3ZTQQSGE5F6JBQLV"
+                            ],
+                            "parts": 10,
+                            "is_exact_in": true
+                          }
+                        ]
+                      },
+                      "routePlan": [
+                        {
+                          "swapInfo": {
+                            "protocol": "soroswap",
+                            "path": [
+                              "CCW67TSZV3SSS2HXMBQ5JFGCKJNXKZM7UQUWUZPUTHXSTZLEO7SJMI75",
+                              "CD25MNVTZDL4Y3XBCPCJXGXATV5WUHHOWMYFF4YBEGU5FCPGMYTVG5JY",
+                              "CDTKPWPLOURQA2SGTKTUQOWRCBZEORB4BWBOMJ3D3ZTQQSGE5F6JBQLV"
+                            ]
+                          },
+                          "percent": "100"
+                        }
+                      ]
+                    },
+                    "to": "GCSQJ7TCEVWXK2JZPTTTCJCVZZNMQXEJWVHIOCUAQHWNJSXKHX7OHVUW",
+                    "from": "GBQJ4HBCQHJQKSKNT3JRKC5VKA3QJUXBVFWIVSMHKPQSJ7XP2IXTCAAK"
+                  },
+                  "summary": "Data required to build the XDR for a regular EXACT_IN aggregator swap"
+                },
+                "sdexExactOut": {
+                  "value": {
+                    "quote": {
+                      "assetIn": "CCW67TSZV3SSS2HXMBQ5JFGCKJNXKZM7UQUWUZPUTHXSTZLEO7SJMI75",
+                      "assetOut": "CDTKPWPLOURQA2SGTKTUQOWRCBZEORB4BWBOMJ3D3ZTQQSGE5F6JBQLV",
+                      "amountIn": "10500000",
+                      "amountOut": "10000000",
+                      "otherAmountThreshold": "10500000",
+                      "tradeType": "EXACT_OUT",
+                      "priceImpactPct": "0.30",
+                      "platform": "sdex",
+                      "rawTrade": {
+                        "source_asset_type": "credit_alphanum12",
+                        "source_amount": "10000000",
+                        "max_source_amount": "10500000",
+                        "destination_asset_type": "credit_alphanum12",
+                        "destination_amount": "10000000",
+                        "path": []
+                      },
+                      "routePlan": [
+                        {
+                          "swapInfo": {
+                            "protocol": "sdex",
+                            "path": [
+                              "CCW67TSZV3SSS2HXMBQ5JFGCKJNXKZM7UQUWUZPUTHXSTZLEO7SJMI75",
+                              "CDTKPWPLOURQA2SGTKTUQOWRCBZEORB4BWBOMJ3D3ZTQQSGE5F6JBQLV"
+                            ]
+                          },
+                          "percent": "100"
+                        }
+                      ]
+                    },
+                    "to": "GBQJ4HBCQHJQKSKNT3JRKC5VKA3QJUXBVFWIVSMHKPQSJ7XP2IXTCAAK",
+                    "from": "GBQJ4HBCQHJQKSKNT3JRKC5VKA3QJUXBVFWIVSMHKPQSJ7XP2IXTCAAK"
+                  },
+                  "summary": "Data required to build the XDR for a SDEX EXACT_OUT swap"
+                },
+                "gaslessTrustlineExactIn": {
+                  "value": {
+                    "quote": {
+                      "assetIn": "CCW67TSZV3SSS2HXMBQ5JFGCKJNXKZM7UQUWUZPUTHXSTZLEO7SJMI75",
+                      "assetOut": "CDTKPWPLOURQA2SGTKTUQOWRCBZEORB4BWBOMJ3D3ZTQQSGE5F6JBQLV",
+                      "amountIn": "10000000",
+                      "amountOut": "8567253",
+                      "otherAmountThreshold": "8467253",
+                      "tradeType": "EXACT_IN",
+                      "priceImpactPct": "0.50",
+                      "platform": "sdex",
+                      "gaslessTrustline": "create",
+                      "rawTrade": {
+                        "source_asset_type": "credit_alphanum12",
+                        "source_amount": "10000000",
+                        "destination_asset_type": "credit_alphanum12",
+                        "destination_amount": "9067253",
+                        "min_destination_amount": "9000000",
+                        "path": [],
+                        "trustlineOperation": {
+                          "source_asset_type": "credit_alphanum12",
+                          "source_amount": "0.5000000",
+                          "max_source_amount": "0.5100000",
+                          "destination_asset_type": "native",
+                          "destination_amount": "0.5000000",
+                          "path": []
+                        },
+                        "netAmount": "8567253",
+                        "otherNetAmountThreshold": "8467253"
+                      },
+                      "trustlineInfo": {
+                        "trustlineCostAssetIn": "0.5000000",
+                        "trustlineCostAssetOut": "0.5000000"
+                      },
+                      "routePlan": [
+                        {
+                          "swapInfo": {
+                            "protocol": "sdex",
+                            "path": [
+                              "CCW67TSZV3SSS2HXMBQ5JFGCKJNXKZM7UQUWUZPUTHXSTZLEO7SJMI75",
+                              "CDTKPWPLOURQA2SGTKTUQOWRCBZEORB4BWBOMJ3D3ZTQQSGE5F6JBQLV"
+                            ]
+                          },
+                          "percent": "100"
+                        }
+                      ]
+                    },
+                    "to": "GBQJ4HBCQHJQKSKNT3JRKC5VKA3QJUXBVFWIVSMHKPQSJ7XP2IXTCAAK",
+                    "from": "GBQJ4HBCQHJQKSKNT3JRKC5VKA3QJUXBVFWIVSMHKPQSJ7XP2IXTCAAK",
+                    "sponsor": "GDFRQKZH2F6QPZDW7YNWCV3H6FGUQZ3XAJS7XEZQVYZSQYB4SVPQXVYB"
+                  },
+                  "summary": "Data required to build the XDR for a gasless trustline EXACT_IN swap - sponsor lends 0.5 XLM for the trustline and user repays via output asset"
+                },
+                "gaslessTrustlineExactOut": {
+                  "value": {
+                    "quote": {
+                      "assetIn": "CCW67TSZV3SSS2HXMBQ5JFGCKJNXKZM7UQUWUZPUTHXSTZLEO7SJMI75",
+                      "assetOut": "CDTKPWPLOURQA2SGTKTUQOWRCBZEORB4BWBOMJ3D3ZTQQSGE5F6JBQLV",
+                      "amountIn": "10500000",
+                      "amountOut": "10000000",
+                      "otherAmountThreshold": "10700000",
+                      "tradeType": "EXACT_OUT",
+                      "priceImpactPct": "0.50",
+                      "platform": "sdex",
+                      "gaslessTrustline": "create",
+                      "rawTrade": {
+                        "source_asset_type": "credit_alphanum12",
+                        "source_amount": "10000000",
+                        "max_source_amount": "10200000",
+                        "destination_asset_type": "credit_alphanum12",
+                        "destination_amount": "10000000",
+                        "path": [],
+                        "trustlineOperation": {
+                          "source_asset_type": "credit_alphanum12",
+                          "source_amount": "0.5000000",
+                          "max_source_amount": "0.5100000",
+                          "destination_asset_type": "native",
+                          "destination_amount": "0.5000000",
+                          "path": []
+                        },
+                        "netAmount": "10500000",
+                        "otherNetAmountThreshold": "10700000"
+                      },
+                      "trustlineInfo": {
+                        "trustlineCostAssetIn": "0.5000000",
+                        "trustlineCostAssetOut": "0.0500000"
+                      },
+                      "routePlan": [
+                        {
+                          "swapInfo": {
+                            "protocol": "sdex",
+                            "path": [
+                              "CCW67TSZV3SSS2HXMBQ5JFGCKJNXKZM7UQUWUZPUTHXSTZLEO7SJMI75",
+                              "CDTKPWPLOURQA2SGTKTUQOWRCBZEORB4BWBOMJ3D3ZTQQSGE5F6JBQLV"
+                            ]
+                          },
+                          "percent": "100"
+                        }
+                      ]
+                    },
+                    "to": "GCSQJ7TCEVWXK2JZPTTTCJCVZZNMQXEJWVHIOCUAQHWNJSXKHX7OHVUW",
+                    "from": "GBQJ4HBCQHJQKSKNT3JRKC5VKA3QJUXBVFWIVSMHKPQSJ7XP2IXTCAAK",
+                    "sponsor": "GDFRQKZH2F6QPZDW7YNWCV3H6FGUQZ3XAJS7XEZQVYZSQYB4SVPQXVYB"
+                  },
+                  "summary": "Data required to build the XDR for a gasless trustline EXACT_OUT swap - total input includes trustline setup cost"
+                },
+                "sorobanSponsoredStep1": {
+                  "value": {
+                    "quote": {
+                      "assetIn": "CCW67TSZV3SSS2HXMBQ5JFGCKJNXKZM7UQUWUZPUTHXSTZLEO7SJMI75",
+                      "assetOut": "CDTKPWPLOURQA2SGTKTUQOWRCBZEORB4BWBOMJ3D3ZTQQSGE5F6JBQLV",
+                      "amountIn": "10000000",
+                      "amountOut": "9067253",
+                      "otherAmountThreshold": "9067253",
+                      "tradeType": "EXACT_IN",
+                      "priceImpactPct": "0.50",
+                      "platform": "aggregator",
+                      "rawTrade": {
+                        "amountIn": "10000000",
+                        "amountOutMin": "9067253",
+                        "distribution": [
+                          {
+                            "protocol_id": "soroswap",
+                            "path": [
+                              "CCW67TSZV3SSS2HXMBQ5JFGCKJNXKZM7UQUWUZPUTHXSTZLEO7SJMI75",
+                              "CDTKPWPLOURQA2SGTKTUQOWRCBZEORB4BWBOMJ3D3ZTQQSGE5F6JBQLV"
+                            ],
+                            "parts": 10,
+                            "is_exact_in": true
+                          }
+                        ]
+                      }
+                    },
+                    "to": "GBQJ4HBCQHJQKSKNT3JRKC5VKA3QJUXBVFWIVSMHKPQSJ7XP2IXTCAAK",
+                    "from": "GBQJ4HBCQHJQKSKNT3JRKC5VKA3QJUXBVFWIVSMHKPQSJ7XP2IXTCAAK",
+                    "sponsor": "GDFRQKZH2F6QPZDW7YNWCV3H6FGUQZ3XAJS7XEZQVYZSQYB4SVPQXVYB"
+                  },
+                  "summary": "Step 1: Soroban sponsored transaction - API returns unsigned XDR for user to sign"
+                },
+                "sorobanSponsoredStep2": {
+                  "value": {
+                    "quote": {
+                      "assetIn": "CCW67TSZV3SSS2HXMBQ5JFGCKJNXKZM7UQUWUZPUTHXSTZLEO7SJMI75",
+                      "assetOut": "CDTKPWPLOURQA2SGTKTUQOWRCBZEORB4BWBOMJ3D3ZTQQSGE5F6JBQLV",
+                      "amountIn": "10000000",
+                      "amountOut": "9067253",
+                      "otherAmountThreshold": "9067253",
+                      "tradeType": "EXACT_IN",
+                      "priceImpactPct": "0.50",
+                      "platform": "aggregator",
+                      "rawTrade": {
+                        "amountIn": "10000000",
+                        "amountOutMin": "9067253",
+                        "distribution": [
+                          {
+                            "protocol_id": "soroswap",
+                            "path": [
+                              "CCW67TSZV3SSS2HXMBQ5JFGCKJNXKZM7UQUWUZPUTHXSTZLEO7SJMI75",
+                              "CDTKPWPLOURQA2SGTKTUQOWRCBZEORB4BWBOMJ3D3ZTQQSGE5F6JBQLV"
+                            ],
+                            "parts": 10,
+                            "is_exact_in": true
+                          }
+                        ]
+                      }
+                    },
+                    "to": "GBQJ4HBCQHJQKSKNT3JRKC5VKA3QJUXBVFWIVSMHKPQSJ7XP2IXTCAAK",
+                    "from": "GBQJ4HBCQHJQKSKNT3JRKC5VKA3QJUXBVFWIVSMHKPQSJ7XP2IXTCAAK",
+                    "sponsor": "GDFRQKZH2F6QPZDW7YNWCV3H6FGUQZ3XAJS7XEZQVYZSQYB4SVPQXVYB",
+                    "signedUserXdr": "AAAAAgAAAABiSu3MsKtQvDuQO5i2b..."
+                  },
+                  "summary": "Step 2: Soroban sponsored transaction - Send user-signed XDR, API returns fee bump XDR for sponsor to sign"
+                },
+                "withPlatformFee": {
+                  "value": {
+                    "quote": {
+                      "assetIn": "CCW67TSZV3SSS2HXMBQ5JFGCKJNXKZM7UQUWUZPUTHXSTZLEO7SJMI75",
+                      "assetOut": "CDTKPWPLOURQA2SGTKTUQOWRCBZEORB4BWBOMJ3D3ZTQQSGE5F6JBQLV",
+                      "amountIn": "10000000",
+                      "amountOut": "9067253",
+                      "otherAmountThreshold": "9067253",
+                      "tradeType": "EXACT_IN",
+                      "priceImpactPct": "0.50",
+                      "platform": "aggregator",
+                      "platformFee": {
+                        "feeBps": 50,
+                        "feeAmount": 50000
+                      },
+                      "rawTrade": {
+                        "amountIn": "10000000",
+                        "amountOutMin": "9067253",
+                        "distribution": [
+                          {
+                            "protocol_id": "soroswap",
+                            "path": [
+                              "CCW67TSZV3SSS2HXMBQ5JFGCKJNXKZM7UQUWUZPUTHXSTZLEO7SJMI75",
+                              "CDTKPWPLOURQA2SGTKTUQOWRCBZEORB4BWBOMJ3D3ZTQQSGE5F6JBQLV"
+                            ],
+                            "parts": 10,
+                            "is_exact_in": true
+                          }
+                        ]
+                      },
+                      "routePlan": [
+                        {
+                          "swapInfo": {
+                            "protocol": "soroswap",
+                            "path": [
+                              "CCW67TSZV3SSS2HXMBQ5JFGCKJNXKZM7UQUWUZPUTHXSTZLEO7SJMI75",
+                              "CDTKPWPLOURQA2SGTKTUQOWRCBZEORB4BWBOMJ3D3ZTQQSGE5F6JBQLV"
+                            ]
+                          },
+                          "percent": "100"
+                        }
+                      ]
+                    },
+                    "to": "GCSQJ7TCEVWXK2JZPTTTCJCVZZNMQXEJWVHIOCUAQHWNJSXKHX7OHVUW",
+                    "from": "GBQJ4HBCQHJQKSKNT3JRKC5VKA3QJUXBVFWIVSMHKPQSJ7XP2IXTCAAK"
+                  },
+                  "summary": "Data required to build the XDR for a quote whose platform fee came from the partner rate"
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "XDR built successfully",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "xdr": {
+                      "type": "string",
+                      "example": "AAAAAgAAAAB8shYDi1JO9x2/3jMeVzK2IGtrsFVWLCL4uHRJf+YPyAAAA+gCzi7HAAAApgAAAAEAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAEAAAAAAAAAGAAAAAAAAAABc12cL...",
+                      "description": "Transaction XDR ready for signing and execution"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Invalid quote data or missing required fields"
+          },
+          "401": {
+            "description": "No credential, an invalid API key, or a valid JWT of a disabled account. Except for the disabled account, the answer carries `WWW-Authenticate` and a `registerUrl`."
+          },
+          "403": {
+            "description": "An expired or invalid JWT, or a valid credential without the required role."
+          },
+          "409": {
+            "description": "The fee rate changed since the quote was issued; request a new quote"
+          },
+          "428": {
+            "description": "Precondition Required - Multi-step action needed",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "oneOf": [
+                    {
+                      "title": "Step 1: User Signature Required",
+                      "type": "object",
+                      "properties": {
+                        "message": {
+                          "type": "string",
+                          "example": "User signature required for sponsored transaction"
+                        },
+                        "action": {
+                          "type": "string",
+                          "example": "SIGN_USER_TRANSACTION"
+                        },
+                        "actionData": {
+                          "type": "object",
+                          "properties": {
+                            "xdr": {
+                              "type": "string",
+                              "example": "AAAAAgAAAAB8shYDi1JO9x2..."
+                            },
+                            "step": {
+                              "type": "number",
+                              "example": 1
+                            },
+                            "totalSteps": {
+                              "type": "number",
+                              "example": 2
+                            },
+                            "description": {
+                              "type": "string",
+                              "example": "Sign the transaction with the user wallet and send back the signed XDR"
+                            }
+                          }
+                        }
+                      }
+                    },
+                    {
+                      "title": "Step 2: Sponsor Signature Required",
+                      "type": "object",
+                      "properties": {
+                        "message": {
+                          "type": "string",
+                          "example": "Sponsor signature required for fee bump transaction"
+                        },
+                        "action": {
+                          "type": "string",
+                          "example": "SIGN_SPONSOR_TRANSACTION"
+                        },
+                        "actionData": {
+                          "type": "object",
+                          "properties": {
+                            "xdr": {
+                              "type": "string",
+                              "example": "AAAABQAAAABiSu3MsKtQvDuQO5i2b..."
+                            },
+                            "step": {
+                              "type": "number",
+                              "example": 2
+                            },
+                            "totalSteps": {
+                              "type": "number",
+                              "example": 2
+                            },
+                            "description": {
+                              "type": "string",
+                              "example": "Sign the fee bump transaction with the sponsor wallet"
+                            }
+                          }
+                        }
+                      }
+                    }
+                  ]
+                }
+              }
+            }
+          }
+        },
+        "summary": "Build",
+        "tags": [
+          "Quote"
+        ],
+        "security": [
+          {
+            "bearer": []
+          }
+        ]
+      }
+    },
+    "/api/tokens": {
+      "get": {
+        "description": "These tokens are for using in testnet, they have already pools created on soroswap and you can mint them on the soroswap frontend while connected on testnet",
+        "operationId": "AppController_getTokens",
+        "parameters": [],
+        "responses": {
+          "200": {
+            "description": "List of tokens available by network",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "type": "object",
+                    "properties": {
+                      "network": {
+                        "type": "string",
+                        "example": "testnet",
+                        "description": "Network name"
+                      },
+                      "assets": {
+                        "type": "array",
+                        "items": {
+                          "type": "object",
+                          "properties": {
+                            "name": {
+                              "type": "string",
+                              "example": "Stellar Lumens"
+                            },
+                            "contract": {
+                              "type": "string",
+                              "example": "CDLZFC3SYJYDZT7K67VZ75HPJVIEUVNIXF47ZG2FB2RMQQVU2HHGCYSC"
+                            },
+                            "code": {
+                              "type": "string",
+                              "example": "XLM"
+                            },
+                            "icon": {
+                              "type": "string",
+                              "example": "https://assets.coingecko.com/coins/images/100/standard/Stellar_symbol_black_RGB.png"
+                            },
+                            "decimals": {
+                              "type": "number",
+                              "example": 7
+                            },
+                            "issuer": {
+                              "type": "string",
+                              "example": "GCPJFNZAARY3Z2AM7RVXDZDLPOEBT4QHTQXFOFKMZHLV7PPDKE2M67Q6",
+                              "description": "Optional issuer address"
+                            }
+                          }
+                        }
+                      }
+                    }
+                  },
+                  "example": [
+                    {
+                      "network": "mainnet",
+                      "assets": []
+                    },
+                    {
+                      "network": "testnet",
+                      "assets": [
+                        {
+                          "name": "Stellar Lumens",
+                          "contract": "CDLZFC3SYJYDZT7K67VZ75HPJVIEUVNIXF47ZG2FB2RMQQVU2HHGCYSC",
+                          "code": "XLM",
+                          "icon": "https://assets.coingecko.com/coins/images/100/standard/Stellar_symbol_black_RGB.png",
+                          "decimals": 7
+                        },
+                        {
+                          "name": "USDCoin",
+                          "contract": "CBBHRKEP5M3NUDRISGLJKGHDHX3DA2CN2AZBQY6WLVUJ7VNLGSKBDUCM",
+                          "code": "USDC",
+                          "icon": "https://raw.githubusercontent.com/trustwallet/assets/master/blockchains/ethereum/assets/0xA0b86991c6218b36c1d19D4a2e9Eb0cE3606eB48/logo.png",
+                          "decimals": 7
+                        },
+                        {
+                          "name": "Aquarius",
+                          "contract": "CCXQWO33QBEUDVTWDDOYLD2SYEJSWUM6DIJUX6NDAOSXNCGK3PSIWQJG",
+                          "code": "AQUA",
+                          "icon": "https://static.ultrastellar.com/media/assets/img/1878ee2d-2fd1-4e31-89a7-5a430f1596f8.png",
+                          "decimals": 7
+                        }
+                      ]
+                    },
+                    {
+                      "network": "standalone",
+                      "assets": []
+                    }
+                  ]
+                }
+              }
+            }
+          }
+        },
+        "summary": "Testnet tokens",
+        "tags": [
+          "App"
+        ],
+        "security": []
+      }
+    },
+    "/api/{network}/{contractName}": {
+      "get": {
+        "description": "Returns the actual contract address for Soroswap contracts on the specified network. Available contracts: factory, router, aggregator. Available networks: mainnet, testnet",
+        "operationId": "AppController_getContractAddress",
+        "parameters": [
+          {
+            "name": "network",
+            "required": true,
+            "in": "path",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "contractName",
+            "required": true,
+            "in": "path",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Soroswap contract address for the specified network and contract type",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "address": {
+                      "type": "string",
+                      "example": "CA4HEQTL2WPEUYKYKCDOHCDNIV4QHNJ7EL4J4NQ6VADP7SYHVRYZ7AW2",
+                      "description": "The contract address on the specified network"
+                    }
+                  }
+                }
+              }
+            }
+          }
+        },
+        "summary": "Soroswap contracts",
+        "tags": [
+          "App"
+        ],
+        "security": []
+      }
+    }
+  },
+  "schemas": {
+    "QuoteDto": {
+      "type": "object",
+      "properties": {
+        "assetIn": {
+          "type": "string",
+          "example": "CAS3J7GYLGXMF6TDJBBYYSE3HQ6BBSMLNUQ34T6TZMYMW2EVH34XOWMA",
+          "description": "Input asset contract address"
+        },
+        "assetOut": {
+          "type": "string",
+          "example": "CCW67TSZV3SSS2HXMBQ5JFGCKJNXKZM7UQUWUZPUTHXSTZLEO7SJMI75",
+          "description": "Output asset contract address"
+        },
+        "amount": {
+          "format": "int64",
+          "type": "integer",
+          "example": "10000000",
+          "description": "Expected input amount in stroops"
+        },
+        "tradeType": {
+          "type": "string",
+          "example": "EXACT_IN",
+          "enum": [
+            "EXACT_IN",
+            "EXACT_OUT"
+          ],
+          "description": "Type of trade: EXACT_IN = input fixed; EXACT_OUT = output fixed"
+        },
+        "protocols": {
+          "example": [
+            "soroswap",
+            "aqua"
+          ],
+          "description": "Array of protocols to aggregate liquidity from",
+          "type": "array",
+          "items": {
+            "type": "array"
+          }
+        },
+        "parts": {
+          "type": "number",
+          "example": 10,
+          "description": "Number of route splits for optimization. Higher values improve price discovery but increase latency. Max: 1000.."
+        },
+        "slippageBps": {
+          "type": "number",
+          "example": "50",
+          "description": "Slippage tolerance in basis points (bps). 10000 = 100%, 100 = 1%, 50 = 0.5%. Default is 50 bps (0.5%)"
+        },
+        "maxHops": {
+          "type": "number",
+          "example": 2,
+          "description": "Maximum number of hops to aggregate liquidity from"
+        },
+        "assetList": {
+          "example": [
+            "SOROSWAP",
+            "STELLAR_EXPERT",
+            "AQUA",
+            "LOBSTR"
+          ],
+          "description": "Restricts intermediate tokens to a specific list. Only useful for Soroban transactions (Router and Aggregator). Not useful for SDEX.",
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "feeBps": {
+          "type": "number",
+          "example": 50,
+          "description": "Ignored. Your fee rate lives in your partner profile (see GET /partner). Kept for wire compatibility; the value you send is recorded so Soroswap can seed your profile."
+        },
+        "gaslessTrustline": {
+          "type": "string",
+          "example": true,
+          "description": "Whether to use gasless trustline swap. Only use this if you are sure that the user does not have a trustline for the output asset and if you have an sponsor account."
+        }
+      },
+      "required": [
+        "assetIn",
+        "assetOut",
+        "amount",
+        "tradeType",
+        "protocols"
+      ]
+    },
+    "BuildQuoteDto": {
+      "type": "object",
+      "properties": {
+        "quote": {
+          "type": "object",
+          "description": "The quote to build the XDR for"
+        },
+        "from": {
+          "type": "string",
+          "description": "The wallet address that will send the funds"
+        },
+        "to": {
+          "type": "string",
+          "description": "The wallet address that will receive the funds. If Gasless Trustline Swap is enabled, this is the wallet address must be the same as the from address (hence, don't provide this parameter)"
+        },
+        "referralId": {
+          "type": "string",
+          "description": "Ignored. Fee destinations are no longer caller-supplied; the value you send is recorded so Soroswap can propose your payout address."
+        },
+        "sponsor": {
+          "type": "string",
+          "description": "The wallet address that will sponsor the transaction. Only required for Gasless Trustline Swap and Soroban sponsored transactions"
+        },
+        "signedUserXdr": {
+          "type": "string",
+          "description": "The signed transaction XDR from Step 1 of Soroban sponsored transactions. Required for Step 2 when sponsor is provided for non-SDEX platforms."
+        }
+      },
+      "required": [
+        "quote"
+      ]
+    }
+  },
+  "docs": [
+    {
+      "url": "https://docs.soroswap.finance/api/quickstart.md",
+      "quote": "Soroswap Aggregator API: base URL https://api.soroswap.finance, pick the network with ?network=mainnet or ?network=testnet (omitted means mainnet)."
+    },
+    {
+      "url": "https://docs.soroswap.finance/api/quickstart.md",
+      "quote": "Auth: Authorization: Bearer sk_... on every call. ... Free plan 1 request/s"
+    },
+    {
+      "url": "https://docs.soroswap.finance/api/quickstart.md",
+      "quote": "Build right after quoting: a Soroban XDR is valid for 180 seconds. Submit it as is, never re-simulate it."
+    },
+    {
+      "url": "https://docs.soroswap.finance/api/quickstart.md",
+      "quote": "Use the same base URL with ?network=testnet. Testnet quotes come only from Soroswap pools and carry no fee."
+    },
+    {
+      "url": "https://docs.soroswap.finance/api/errors.md",
+      "quote": "Successful POST calls return 201, not 200: treat any 2xx as success."
+    },
+    {
+      "url": "https://docs.soroswap.finance/api/errors.md",
+      "quote": "400 No path found | No route exists between the two assets for that amount, with the venues in protocols | Retryable: No"
+    },
+    {
+      "url": "https://docs.soroswap.finance/api/errors.md",
+      "quote": "400 Soroban routes deliver to the signing account only: to must equal from (or be omitted)"
+    },
+    {
+      "url": "https://docs.soroswap.finance/api/errors.md",
+      "quote": "409 Quote stale | Quote again and build from the new quote"
+    },
+    {
+      "url": "https://docs.soroswap.finance/api/errors.md",
+      "quote": "428 CREATE_TRUSTLINE | Sign and submit actionData.xdr, then build again"
+    },
+    {
+      "url": "https://docs.soroswap.finance/api/errors.md",
+      "quote": "429 Rate limit exceeded | Wait Retry-After seconds (also retryAfter in the body)"
+    },
+    {
+      "url": "https://docs.soroswap.finance/api/errors.md",
+      "quote": "503 Routing unavailable | Retry with backoff"
+    },
+    {
+      "url": "https://docs.soroswap.finance/api/stellar-gotchas.md",
+      "quote": "POST /quote/build returns 428 with action: \"CREATE_TRUSTLINE\". actionData.xdr is a changeTrust transaction for actionData.signer, with assetCode and assetIssuer."
+    },
+    {
+      "url": "https://docs.soroswap.finance/api/stellar-gotchas.md",
+      "quote": "amountIn, amountOut, otherAmountThreshold on any quote: Smallest unit, integer string. A JSON number is accepted, but a string is the only form that survives values above 2^53."
+    },
+    {
+      "url": "https://docs.soroswap.finance/api/stellar-gotchas.md",
+      "quote": "The XDR the API builds uses the from account as transaction source, and its Soroban authorization is source-account credentials."
+    },
+    {
+      "url": "https://docs.soroswap.finance/api/plans.md",
+      "quote": "Free 1 request/s (burst 5) ... 429 with Retry-After."
+    },
+    {
+      "url": "https://docs.soroswap.finance/aggregator/technical-reference/contracts/aggregator-v3.md",
+      "quote": "fn swap_exact_in(user, token_in, amount_in, token_out, min_out, routes, partner) ... There is no separate recipient: both entrypoints pay user."
+    },
+    {
+      "url": "https://github.com/soroswap/core/blob/main/contracts/router/src/lib.rs",
+      "quote": "fn swap_exact_tokens_for_tokens(e, amount_in, amount_out_min, path, to, deadline) { ... to.require_auth(); ... TokenClient::new(&e, &path.get(0)).transfer(&to, &pair, &amounts.get(0)) }"
+    }
+  ]
+}
