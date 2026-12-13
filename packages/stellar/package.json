@@ -12,6 +12,10 @@
     "./pure": {
       "types": "./src/pure/index.ts",
       "default": "./src/pure/index.ts"
+    },
+    "./testing": {
+      "types": "./testing/index.ts",
+      "default": "./testing/index.ts"
     }
   },
   "scripts": {
