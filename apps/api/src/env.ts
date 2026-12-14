@@ -5,6 +5,7 @@
  */
 import { csv, optionalEnv, parseEnvWith } from "@pera/core";
 import { isContractId } from "@pera/core/types";
+import { DomainSchema } from "@pera/policy";
 import { z } from "zod";
 
 const flag = optionalEnv(z.enum(["0", "1", "true", "false"])).transform((v) => v === "1" || v === "true");
@@ -42,6 +43,10 @@ const ApiEnvSchema = z
     if (env.NODE_ENV === "production") {
       if (env.GRANT_MIN_SECONDS !== undefined) ctx.addIssue({ code: "custom", path: ["GRANT_MIN_SECONDS"], message: "not allowed in production" });
       if (env.ALLOW_HTTP_PAY) ctx.addIssue({ code: "custom", path: ["ALLOW_HTTP_PAY"], message: "not allowed in production" });
+    }
+    // Its host goes into the default payDomains, which takes DNS names only (no IP literal, no "localhost").
+    if (env.DEMO_RESOURCE_URL !== undefined && !DomainSchema.safeParse(new URL(env.DEMO_RESOURCE_URL).hostname).success) {
+      ctx.addIssue({ code: "custom", path: ["DEMO_RESOURCE_URL"], message: "the host must be a DNS name, not an IP address or bare localhost (locally use demo.localhost, which resolves to loopback)" });
     }
     if (env.ALLOW_HTTP_PAY && env.DEMO_RESOURCE_URL === undefined) {
       ctx.addIssue({ code: "custom", path: ["ALLOW_HTTP_PAY"], message: "needs DEMO_RESOURCE_URL (it opens http for that host only)" });
