@@ -42,6 +42,21 @@ describe("bridge destinations", () => {
     expect((await getConfirmedBridgeDestination(db, user.id))?.evmAddress).toBe(other);
   });
 
+  it("keeps one pending message per address: a new message replaces the older, same timestamp included", async () => {
+    const { user } = await seedUser(db);
+    const other = "0x2222222222222222222222222222222222222222";
+    const now = new Date("2026-12-13T12:00:00.000Z");
+    const confirmed = await createBridgeDestination(db, { userId: user.id, evmAddress: EVM, message: message(EVM), now });
+    await confirmBridgeDestination(db, { id: confirmed.id, userId: user.id, signature: "s0", now });
+    const older = await createBridgeDestination(db, { userId: user.id, evmAddress: EVM, message: `${message(EVM)}:1`, now });
+    const elsewhere = await createBridgeDestination(db, { userId: user.id, evmAddress: other, message: message(other), now });
+    const newer = await createBridgeDestination(db, { userId: user.id, evmAddress: EVM, message: `${message(EVM)}:2`, now });
+    expect((await getPendingBridgeDestination(db, user.id, EVM))?.id).toBe(newer.id);
+    expect(await confirmBridgeDestination(db, { id: older.id, userId: user.id, signature: "late" })).toBeNull();
+    expect((await getPendingBridgeDestination(db, user.id, other))?.id).toBe(elsewhere.id);
+    expect((await getConfirmedBridgeDestination(db, user.id))?.id).toBe(confirmed.id);
+  });
+
   it("never confirms another user's registration", async () => {
     const { user: owner } = await seedUser(db);
     const { user: intruder } = await seedUser(db);

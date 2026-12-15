@@ -75,3 +75,21 @@ export const updateChainTxStatus = async (
 /** The operation's transactions in the order they were recorded. */
 export const listChainTxs = async (db: DbOrTx, userId: string, operationId: string): Promise<ChainTx[]> =>
   all(db, "select * from chain_txs where operation_id = $1 and user_id = $2 order by created_at, id", [operationId, userId], toChainTx);
+
+/**
+ * The transactions of several operations of one user in one query (a page of GET /v1/operations),
+ * grouped by operation id, each in the order it was recorded. Every requested id is a key; another
+ * user's operation ids come back empty.
+ */
+export async function listChainTxsForOperations(db: DbOrTx, userId: string, operationIds: readonly string[]): Promise<Map<string, ChainTx[]>> {
+  const out = new Map<string, ChainTx[]>(operationIds.map((id) => [id, []]));
+  if (operationIds.length === 0) return out;
+  const rows = await all(
+    db,
+    "select * from chain_txs where user_id = $1 and operation_id = any($2::text[]) order by operation_id, created_at, id",
+    [userId, [...new Set(operationIds)]],
+    toChainTx,
+  );
+  for (const tx of rows) out.get(tx.operationId)?.push(tx);
+  return out;
+}

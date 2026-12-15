@@ -28,14 +28,22 @@ const toDestination = (r: Row): BridgeDestination => ({
   confirmedAt: isoOrNull(r.confirmed_at),
 });
 
-/** Stores the message the owner is about to sign. The address is lower-cased; the message must start with "pera:". */
+/**
+ * Stores the message the owner is about to sign. The address is lower-cased; the message must start with "pera:".
+ * The same statement deletes this user's older unconfirmed messages for the address: only the newest can
+ * be confirmed, so they are dead rows, and with one pending row per address "newest" never depends on
+ * two rows sharing a timestamp. Confirmed rows are kept.
+ */
 export async function createBridgeDestination(
   db: DbOrTx,
   p: { userId: string; evmAddress: string; message: string; now?: Date },
 ): Promise<BridgeDestination> {
   const row = await first(
     db,
-    "insert into bridge_destinations (id, user_id, evm_address, message, created_at) values ($1, $2, $3, $4, $5) returning *",
+    `with superseded as (
+       delete from bridge_destinations where user_id = $2 and evm_address = $3 and confirmed_at is null
+     )
+     insert into bridge_destinations (id, user_id, evm_address, message, created_at) values ($1, $2, $3, $4, $5) returning *`,
     [randomUUID(), p.userId, p.evmAddress.toLowerCase(), p.message, timeParam(p.now ?? new Date())],
     toDestination,
   );
