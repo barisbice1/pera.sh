@@ -1,0 +1,274 @@
+/**
+ * The relayer loop (plan 5.7, D2.6): every burned bridge_transfers row is taken to Base Sepolia.
+ * Iris messages for the burn transaction → the attested message must be exactly the recorded burn
+ * (destination domain 6, the row's mint_recipient and amount; pera's defaults for sender, token,
+ * caller and finality) → usedNonces → MessageTransmitterV2.receiveMessage → minted with the mint
+ * hash. @pera/cctp relayBurn does those checks and never sends a mint for a used nonce; this module
+ * only schedules it and writes the outcome.
+ *
+ * All state lives in the row (status, attempts, updated_at, nonce, message, attestation), so a
+ * restart resumes where the last process stopped: the backoff is computed from the row, and a mint
+ * that went out before the restart shows up as a used nonce. The only in-memory state is the hash
+ * of a mint sent without a receipt yet, used when Iris does not report the mint hash.
+ */
+import { CCTP } from "@pera/core/constants";
+import { errorMessage, isPeraError } from "@pera/core/errors";
+import { formatProblems, relayBurn, type AttestedBurn, type BaseMinter, type IrisClient, type RelayOutcome } from "@pera/cctp";
+import { listBurnedTransfers, markTransferFailed, markTransferMinted, recordTransferAttempt, type BridgeTransfer, type DbOrTx } from "@pera/db";
+
+/** The logger calls the relayer makes (pino's Logger fits). Fields never carry the key or a database URL. */
+export interface RelayerLog {
+  debug(obj: object, msg: string): void;
+  info(obj: object, msg: string): void;
+  warn(obj: object, msg: string): void;
+  error(obj: object, msg: string): void;
+}
+
+export interface RelayerOptions {
+  /** The relayer's database (restricted role: bridge_transfers only). */
+  db: DbOrTx;
+  iris: Pick<IrisClient, "messages">;
+  minter: Pick<BaseMinter, "address" | "isNonceUsed" | "receiveMessage" | "gasBalance">;
+  log: RelayerLog;
+  /** Epoch ms (default Date.now); tests drive it. */
+  now?: () => number;
+  /** Loop interval and base of the retry backoff (default 5 s). */
+  pollMs?: number;
+  /** Attempts on the poll interval before the wait doubles (default 12: the first minute at 5 s). */
+  fastAttempts?: number;
+  /** Longest wait between two attempts (default 10 minutes). */
+  maxBackoffMs?: number;
+  /** Attempts after which a transfer is given up as failed (default 60: about 7 hours with the defaults). */
+  maxAttempts?: number;
+  /** Warn when the gas account holds less than this, in wei (default 0.002 ETH). */
+  gasWarnWei?: bigint;
+  /** How often the gas balance is read (default 10 minutes). */
+  gasCheckMs?: number;
+  /**
+   * Burned rows read per tick, oldest first (default 500, the most listBurnedTransfers returns).
+   * Rows still in their backoff take a place too, so a newer row waits while this many older ones are pending.
+   */
+  batchSize?: number;
+}
+
+/** What one row ended up as in a tick. */
+export type RowResult = "minted" | "failed" | "pending";
+
+export interface TickReport {
+  /** Burned rows read. */
+  burned: number;
+  /** Rows whose backoff had passed. */
+  tried: number;
+  minted: number;
+  failed: number;
+  pending: number;
+  /** Rows whose outcome could not be written (database errors); tried again next tick. */
+  errors: number;
+}
+
+export interface Relayer {
+  /** One pass over the burned rows. Not re-entrant: a call during a tick waits for that tick. */
+  tick(): Promise<TickReport>;
+  /** Runs tick() now and then every pollMs after each tick ends. */
+  start(): void;
+  /** Stops scheduling; the row in progress finishes, then the promise resolves. */
+  stop(): Promise<void>;
+  readonly running: boolean;
+}
+
+const DEFAULTS = {
+  pollMs: 5_000,
+  fastAttempts: 12,
+  maxBackoffMs: 10 * 60_000,
+  maxAttempts: 60,
+  gasWarnWei: 2_000_000_000_000_000n,
+  gasCheckMs: 10 * 60_000,
+  batchSize: 500,
+};
+
+/**
+ * Wait after `attempts` attempts before the next one: none before the first, pollMs for the first
+ * `fastAttempts`, then doubling up to maxBackoffMs.
+ */
+export function retryDelayMs(attempts: number, o: { pollMs: number; fastAttempts: number; maxBackoffMs: number } = DEFAULTS): number {
+  if (attempts <= 0) return 0;
+  const doublings = Math.min(Math.max(0, attempts - o.fastAttempts), 30);
+  return Math.min(o.pollMs * 2 ** doublings, o.maxBackoffMs);
+}
+
+/** Error text for bridge_transfers.last_error and logs: code and message, never a stack or a URL with credentials. */
+function describe(err: unknown): string {
+  return isPeraError(err) ? `${err.code}: ${err.message}` : errorMessage(err);
+}
+
+const attestedFields = (a: AttestedBurn | null) => (a === null ? {} : { nonce: a.nonce, message: a.message, attestation: a.attestation });
+
+export function createRelayer(opts: RelayerOptions): Relayer {
+  const { db, iris, minter, log } = opts;
+  const now = opts.now ?? Date.now;
+  const o = { ...DEFAULTS, ...definedOnly(opts) };
+  /** Mints sent without a receipt yet, by operation id. */
+  const sent = new Map<string, string>();
+  let lastGasCheck = Number.NEGATIVE_INFINITY;
+  let inFlight: Promise<TickReport> | null = null;
+  let timer: ReturnType<typeof setTimeout> | null = null;
+  let active = false;
+  let stopping = false;
+
+  const at = () => new Date(now());
+  const ids = (row: BridgeTransfer) => ({ userId: row.userId, operationId: row.operationId });
+  const isDue = (row: BridgeTransfer) => Date.parse(row.updatedAt) + retryDelayMs(row.attempts, o) <= now();
+
+  async function checkGas(): Promise<void> {
+    if (now() - lastGasCheck < o.gasCheckMs) return;
+    lastGasCheck = now();
+    try {
+      const wei = await minter.gasBalance();
+      const fields = { gasAccount: minter.address, balanceWei: wei.toString(), warnBelowWei: o.gasWarnWei.toString() };
+      if (wei < o.gasWarnWei) log.warn(fields, "relayer gas balance is low: top up the Base Sepolia gas account");
+      else log.debug(fields, "relayer gas balance");
+    } catch (err) {
+      log.warn({ gasAccount: minter.address, err: describe(err) }, "could not read the relayer gas balance");
+    }
+  }
+
+  async function giveUp(row: BridgeTransfer, error: string, attested: AttestedBurn | null): Promise<RowResult> {
+    // Keep what Iris attested: with it anyone can still relay the message by hand.
+    if (attested) await recordTransferAttempt(db, { ...ids(row), error, ...attestedFields(attested), now: at() });
+    await markTransferFailed(db, { ...ids(row), error, now: at() });
+    sent.delete(row.operationId);
+    log.warn({ operationId: row.operationId, error }, "bridge transfer failed");
+    return "failed";
+  }
+
+  async function retryLater(row: BridgeTransfer, error: string, attested: AttestedBurn | null = null): Promise<RowResult> {
+    const updated = await recordTransferAttempt(db, { ...ids(row), error, ...attestedFields(attested), now: at() });
+    // No longer burned: something else settled it meanwhile.
+    if (updated === null) return "pending";
+    if (updated.attempts < o.maxAttempts) {
+      log.debug({ operationId: row.operationId, attempts: updated.attempts, error }, "bridge transfer not minted yet");
+      return "pending";
+    }
+    return giveUp(
+      row,
+      `gave up after ${updated.attempts} attempts: ${error}. The burn is final on Stellar; its attested message can still be received on Base Sepolia by anyone.`,
+      null,
+    );
+  }
+
+  async function settle(row: BridgeTransfer, outcome: RelayOutcome): Promise<RowResult> {
+    switch (outcome.status) {
+      case "waiting":
+        return retryLater(row, outcome.irisStatus === null ? "Iris has not seen the burn yet" : `Iris: ${outcome.irisStatus}`);
+      case "rejected":
+        return giveUp(row, `the attested message does not match the recorded burn, so it was not minted: ${formatProblems(outcome.problems)}`, outcome.attested);
+      case "reverted":
+        return retryLater(row, `mint ${outcome.txHash} reverted`, outcome.attested);
+      case "submitted":
+        sent.set(row.operationId, outcome.txHash);
+        // Not counted against maxAttempts on its own: the next attempt reads usedNonces first.
+        await recordTransferAttempt(db, { ...ids(row), error: `mint ${outcome.txHash} sent; no receipt yet`, ...attestedFields(outcome.attested), now: at() });
+        return "pending";
+      case "minted": {
+        const mintTx = outcome.txHash ?? sent.get(row.operationId) ?? null;
+        if (mintTx === null) {
+          // The nonce is used (a mint sent before a restart, or someone else's) but no hash is known yet:
+          // Iris reports it shortly. Never given up: the USDC has arrived.
+          await recordTransferAttempt(db, { ...ids(row), error: "minted on Base Sepolia; waiting for Iris to report the mint transaction", ...attestedFields(outcome.attested), now: at() });
+          return "pending";
+        }
+        await markTransferMinted(db, { ...ids(row), mintTx, ...attestedFields(outcome.attested), now: at() });
+        sent.delete(row.operationId);
+        log.info({ operationId: row.operationId, mintTx, alreadyUsed: outcome.alreadyUsed }, "bridge transfer minted on Base Sepolia");
+        return "minted";
+      }
+    }
+  }
+
+  async function relayOne(row: BridgeTransfer): Promise<RowResult> {
+    if (row.burnTx === null || row.mintRecipient === null || row.destDomain !== CCTP.baseSepoliaDomain) {
+      return giveUp(row, `not a burn to Base Sepolia (dest_domain ${row.destDomain ?? "missing"}): the relayer mints only on domain ${CCTP.baseSepoliaDomain}`, null);
+    }
+    let outcome: RelayOutcome;
+    try {
+      outcome = await relayBurn({
+        iris,
+        minter,
+        burnTxHash: row.burnTx,
+        expect: { destinationDomain: CCTP.baseSepoliaDomain, mintRecipient: row.mintRecipient, amountStroops: BigInt(row.amount) },
+      });
+    } catch (err) {
+      // Iris or Base Sepolia unreachable, a malformed message, a reverting simulation: try again later.
+      return retryLater(row, describe(err));
+    }
+    return settle(row, outcome);
+  }
+
+  async function runTick(): Promise<TickReport> {
+    await checkGas();
+    const rows = await listBurnedTransfers(db, { limit: o.batchSize });
+    const report: TickReport = { burned: rows.length, tried: 0, minted: 0, failed: 0, pending: 0, errors: 0 };
+    for (const row of rows) {
+      if (stopping) break;
+      if (!isDue(row)) continue;
+      report.tried++;
+      try {
+        report[await relayOne(row)]++;
+      } catch (err) {
+        report.errors++;
+        log.error({ operationId: row.operationId, err: describe(err) }, "could not write a bridge transfer outcome");
+      }
+    }
+    if (report.tried > 0) log.debug({ ...report }, "relayer tick");
+    return report;
+  }
+
+  function schedule(delayMs: number): void {
+    timer = setTimeout(() => {
+      timer = null;
+      void tick()
+        .catch((err: unknown) => log.error({ err: describe(err) }, "relayer tick failed"))
+        .finally(() => {
+          if (active) schedule(o.pollMs);
+        });
+    }, delayMs);
+  }
+
+  function tick(): Promise<TickReport> {
+    inFlight ??= runTick().finally(() => {
+      inFlight = null;
+    });
+    return inFlight;
+  }
+
+  return {
+    tick,
+    start() {
+      if (active) return;
+      active = true;
+      stopping = false;
+      schedule(0);
+    },
+    async stop() {
+      active = false;
+      stopping = true;
+      if (timer) clearTimeout(timer);
+      timer = null;
+      await inFlight?.catch(() => undefined);
+      stopping = false;
+    },
+    get running() {
+      return active;
+    },
+  };
+}
+
+/** Option values the caller set (undefined keeps the default). */
+function definedOnly(opts: RelayerOptions): Partial<typeof DEFAULTS> {
+  const out: Partial<typeof DEFAULTS> = {};
+  for (const key of Object.keys(DEFAULTS) as (keyof typeof DEFAULTS)[]) {
+    const v = opts[key];
+    if (v !== undefined) (out as Record<string, unknown>)[key] = v;
+  }
+  return out;
+}

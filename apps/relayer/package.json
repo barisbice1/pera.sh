@@ -1,7 +1,7 @@
 {
   "name": "@pera/relayer",
   "version": "0.1.0",
-  "description": "Base Sepolia mint worker. Its only secret is a gas key.",
+  "description": "Base Sepolia mint relayer for pera's CCTP bridge. Its only secret is a gas key.",
   "private": true,
   "type": "module",
   "exports": {
@@ -12,8 +12,8 @@
   },
   "scripts": {
     "typecheck": "tsc --noEmit -p tsconfig.json",
-    "dev": "tsx watch src/index.ts",
-    "start": "tsx src/index.ts"
+    "dev": "tsx watch src/main.ts",
+    "start": "tsx src/main.ts"
   },
   "dependencies": {
     "@pera/cctp": "workspace:*",

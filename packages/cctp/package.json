@@ -8,6 +8,10 @@
     ".": {
       "types": "./src/index.ts",
       "default": "./src/index.ts"
+    },
+    "./fixtures": {
+      "types": "./fixtures/load.ts",
+      "default": "./fixtures/load.ts"
     }
   },
   "scripts": {
