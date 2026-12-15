@@ -8,6 +8,10 @@
     ".": {
       "types": "./src/index.ts",
       "default": "./src/index.ts"
+    },
+    "./testing": {
+      "types": "./src/testing/index.ts",
+      "default": "./src/testing/index.ts"
     }
   },
   "scripts": {
@@ -17,7 +21,6 @@
   },
   "dependencies": {
     "@fastify/cors": "11.4.3",
-    "@modelcontextprotocol/fastify": "2.0.1",
     "@modelcontextprotocol/server": "2.5.0",
     "@pera/cctp": "workspace:*",
     "@pera/core": "workspace:*",
