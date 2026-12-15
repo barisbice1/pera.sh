@@ -755,6 +755,28 @@ describe("FakeChain scripted outcomes", () => {
     expect(chain.submissions.map((s) => s.result.status)).toEqual(["unknown", "unknown", "unknown"]);
   });
 
+  it("stallNext: submit never answers; forward decides whether the envelope reached the network", async () => {
+    const a = funded();
+    const b = funded().publicKey();
+    const never = Symbol("pending");
+    const settled = (p: Promise<unknown>) => Promise.race([p, new Promise((resolve) => setTimeout(() => resolve(never), 20))]);
+
+    const lostHash = chain.stallNext({ forward: false });
+    const lost = classicTx(a, [pay(b, "1")]);
+    expect(await settled(chain.submit(lost))).toBe(never);
+    expect(await lostHash).toBe(txHashHex(lost));
+    expect(chain.xlmOf(b)).toBe(FRIENDBOT_STROOPS);
+    expect(await chain.lookup(txHashHex(lost))).toEqual({ status: "unknown", hash: txHashHex(lost) });
+    expect(chain.submissions).toHaveLength(0);
+
+    const reachedHash = chain.stallNext({ forward: true });
+    expect(await settled(chain.submit(lost))).toBe(never);
+    expect(await reachedHash).toBe(txHashHex(lost));
+    expect(chain.xlmOf(b)).toBe(FRIENDBOT_STROOPS + XLM);
+    expect(await chain.lookup(txHashHex(lost))).toEqual({ status: "success", hash: txHashHex(lost), ledger: DEFAULT_START_LEDGER });
+    expect(chain.submissions.map((x) => x.result.status)).toEqual(["success"]);
+  });
+
   it("throws invalid_xdr for garbage without consuming a scripted outcome", async () => {
     const a = funded();
     chain.failNext({ resultCode: "tx_bad_seq" });

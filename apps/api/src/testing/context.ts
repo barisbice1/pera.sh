@@ -98,6 +98,11 @@ export interface TestContextOptions {
   /** false: ctx.soroswap is null (classic path only). Otherwise replies for the fake Soroswap API. */
   soroswap?: false | FakeSoroswapOptions;
   iris?: FakeIrisOptions;
+  /**
+   * A database to use instead of a fresh PGlite one (e.g. real Postgres in a *.pg.test.ts). It must be
+   * migrated already; the caller owns it, so close() leaves it open.
+   */
+  db?: Db;
 }
 
 export interface TestOwner {
@@ -194,7 +199,7 @@ function soroswapClient(opts: FakeSoroswapOptions): { client: SoroswapClient; ca
 export async function buildTestContext(opts: TestContextOptions = {}): Promise<TestContext> {
   const clock = new ManualClock(opts.now ?? TEST_NOW);
   const chain = new FakeChain({ clock, ...(opts.startLedger === undefined ? {} : { startLedger: opts.startLedger }) });
-  const db = await openTestDb();
+  const db = opts.db ?? (await openTestDb());
   const privy = new FakePrivyGateway({ now: () => clock.now() });
   const env = parseApiEnv({
     NODE_ENV: "test",
@@ -304,7 +309,7 @@ export async function buildTestContext(opts: TestContextOptions = {}): Promise<T
       };
     },
     async close() {
-      await db.close();
+      if (!opts.db) await db.close();
     },
   };
   if (opts.soroswap !== false) tc.useSoroswap(opts.soroswap ?? {});

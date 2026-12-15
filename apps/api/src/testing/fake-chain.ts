@@ -425,7 +425,7 @@ export interface ScriptedFailure {
   rejected?: boolean;
 }
 
-type Scripted = { kind: "fail"; spec: ScriptedFailure } | { kind: "timeout"; applied: boolean };
+type Scripted = { kind: "fail"; spec: ScriptedFailure } | { kind: "timeout"; applied: boolean } | { kind: "stall"; forward: boolean; mark: (hash: string) => void };
 
 export interface FakeSubmission {
   /** Lower-case hex (the fee-bump hash for a fee bump). */
@@ -760,6 +760,17 @@ export class FakeChain implements StellarGateway {
     this.scripted.push({ kind: "timeout", applied: opts.applied });
   }
 
+  /**
+   * The next submit() never answers, as if the process died mid-submit (a restart test then builds a
+   * fresh service and reconciles). forward: whether the envelope still reached the network, so a later
+   * lookup() finds its outcome. Resolves with the envelope's hash once that submit() was called.
+   */
+  stallNext(opts: { forward: boolean }): Promise<string> {
+    return new Promise((resolve) => {
+      this.scripted.push({ kind: "stall", forward: opts.forward, mark: resolve });
+    });
+  }
+
   // ── StellarGateway ──────────────────────────────────────────────────────
 
   async latestLedger(): Promise<{ sequence: number; closeTime: number }> {
@@ -819,6 +830,15 @@ export class FakeChain implements StellarGateway {
   async submit(signedXdr: string): Promise<SubmitResult> {
     const env = envelopeOf(parseTxEnvelope(signedXdr));
     const next = this.scripted.shift();
+    if (next?.kind === "stall") {
+      if (next.forward) {
+        const reached = this.process(env);
+        if (reached.lookup) this.results.set(env.hash, reached.lookup);
+        this.submissions.push({ hash: env.hash, xdr: signedXdr, result: copyResult(reached.submit), at: this.clock.now() });
+      }
+      next.mark(env.hash);
+      return new Promise<SubmitResult>(() => {});
+    }
     const outcome = next?.kind === "fail" ? this.scriptedFailure(env, next.spec) : next?.kind === "timeout" ? this.scriptedTimeout(env, next.applied) : this.process(env);
     if (outcome.lookup) this.results.set(env.hash, outcome.lookup);
     this.submissions.push({ hash: env.hash, xdr: signedXdr, result: copyResult(outcome.submit), at: this.clock.now() });
