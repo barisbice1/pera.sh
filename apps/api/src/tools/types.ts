@@ -191,6 +191,14 @@ export interface ToolDefinition<I extends ToolInputBase = ToolInputBase, Intent 
    * that follows it up moves it on.
    */
   finish(intent: Intent, outcomes: StepOutcome[], ctx: ToolContext): { status: "succeeded" | "submitted"; result: JsonValue };
+  /**
+   * Optional. A step's transaction that pera found on chain by looking its hash up, not through
+   * execute(): a restart cut the step off mid-submit, or its outcome was unknown and landed later.
+   * execute() never saw it land, so the tool brings its own side table in line here, as execute()
+   * would have (bridge: bridge_transfers), and returns the events to emit. `kind` is the chain_txs kind
+   * (the step label). Must be idempotent; the pipeline logs a throw and goes on.
+   */
+  landed?(intent: Intent, tx: { index: number; kind: string; hash: string }, ctx: ToolContext): Promise<NonNullable<StepOutcome["events"]>>;
 }
 
 /** The five tools by name; services take it as a dependency so tests can pass fakes. */

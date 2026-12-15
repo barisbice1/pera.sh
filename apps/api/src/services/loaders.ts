@@ -36,12 +36,25 @@ export async function loadPolicy(ctx: AppContext, userId: string, db: DbOrTx = c
 
 /** The grant that decides auto: recorded/active first, else newest ended, else newest draft. */
 export async function loadGrantState(ctx: AppContext, userId: string, db: DbOrTx = ctx.db): Promise<GrantState | null> {
+  return (await loadGrant(ctx, userId, db))?.state ?? null;
+}
+
+/** The evaluated grant with the row fields the pipeline acts on (grants.end needs the id). */
+export interface LoadedGrant {
+  id: string;
+  /** The stored hash, only to notice that the on-chain record changed; evaluate() recomputes its own. */
+  rulesHash: string;
+  state: GrantState;
+}
+
+/** loadGrantState plus the grant's id and stored hash; null when there is no grant or its rules no longer parse. */
+export async function loadGrant(ctx: AppContext, userId: string, db: DbOrTx = ctx.db): Promise<LoadedGrant | null> {
   const g = await getGrantForEvaluation(db, userId);
   if (!g) return null;
   const rules = GrantRulesSchema.safeParse(g.rules);
   // Stored rules that no longer parse can never allow; treat the grant as ended for the policy.
   if (!rules.success) return null;
-  return { rules: rules.data, status: g.status, endReason: g.endReason };
+  return { id: g.id, rulesHash: g.rulesHash, state: { rules: rules.data, status: g.status, endReason: g.endReason } };
 }
 
 /**

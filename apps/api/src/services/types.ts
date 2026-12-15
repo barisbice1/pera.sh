@@ -22,6 +22,13 @@ export interface OperationState {
   steps: DecodedEffects[];
   /** Outcomes of the steps that ran, in order; all succeeded except possibly the last. */
   outcomes: StepOutcome[];
+  /**
+   * Set when an authorization entry or message signature reached the tool for step `index`, cleared
+   * when that step's outcome is recorded. Such an artefact can leave pera before the outcome does (an
+   * x402 payment header), so after a restart the step is unknown with its spend counted, not
+   * "interrupted" with the spend released (plan 5.2: an artefact counts from signing).
+   */
+  signedArtefact?: { index: number; kind: "auth_entry" | "message" };
 }
 
 /** Where the owner approves a card: `${DASHBOARD_URL}/approvals/${approvalId}`. */
@@ -121,11 +128,16 @@ export interface ApprovalsService {
   status(caller: AgentCaller, ref: { approvalId?: string; operationId?: string }, waitSeconds: number): Promise<ToolResult>;
 
   // Jobs (jobs/index.ts schedules them).
-  /** Startup, before requests: preparing | awaiting_signature → pending (in-memory signing sessions are gone); running operations are looked up on chain. */
+  /**
+   * Startup, before requests: preparing | awaiting_signature → pending (in-memory signing sessions are
+   * gone); submitting cards are settled by looking their transaction up; received and running operations
+   * with a signed transaction are looked up on chain, those without one fail as "interrupted" with
+   * nothing spent. A transaction found on chain goes through the tool's landed() hook.
+   */
   reconcile(): Promise<void>;
-  /** Cards past expires_at → expired; steps past their signing window → preparing; reservations released. Returns how many changed. */
+  /** Cards past expires_at → expired; steps past their signing window → pending (prepared again); reservations released. Returns how many changed. */
   expire(): Promise<number>;
-  /** Unknown outcomes: hash found on chain → settled/succeeded; maxTime passed and not found → released/failed (plan 5.2). */
+  /** Unknown outcomes: hash found on chain → settled/succeeded (through the tool's landed() hook); maxTime passed and not found → released/failed (plan 5.2). */
   resolveUnknown(): Promise<number>;
 }
 
