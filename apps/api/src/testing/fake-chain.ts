@@ -28,7 +28,7 @@ import {
   type Transaction,
 } from "@stellar/stellar-sdk";
 import { BASE_FEE_STROOPS, LEDGER_SECONDS, NETWORK_PASSPHRASE, PeraError, USDC, XLM_SAC, toStroops } from "@pera/core";
-import type { Balances, ClassicBalance, SubmitResult, TokenBalance } from "@pera/stellar";
+import type { AuthorizedTransferQuery, AuthorizedTransferResult, Balances, ClassicBalance, SubmitResult, TokenBalance } from "@pera/stellar";
 import { GRANT_DATA_NAME, parseGrantRecordValue, parseTxEnvelope, txPreconditions } from "@pera/stellar/pure";
 import { addr, event, i128, instanceKey, str, sym, u32 } from "@pera/stellar/testing";
 import type { StrictSendPath, StrictSendQuery } from "@pera/swap";
@@ -557,6 +557,22 @@ export interface FakeChainOptions {
   startLedger?: number;
 }
 
+/**
+ * An x402 settlement the chain holds (settleX402): the SAC transfer event a facilitator's transaction
+ * emitted, and the auth nonce its owner entry carries.
+ */
+export interface FakeX402Settlement {
+  asset: string;
+  from: string;
+  to: string;
+  amount: string;
+  /** Base-10 int64. */
+  nonce: string;
+  ledger: number;
+  hash: string;
+  successful: boolean;
+}
+
 interface OpContext {
   state: LedgerState;
   tx: Transaction;
@@ -580,6 +596,10 @@ export class FakeChain implements StellarGateway {
   readonly simulations: { tx: Transaction; response: rpc.Api.SimulateTransactionResponse }[] = [];
   /** Every strictSendPaths() query in order. */
   readonly pathQueries: StrictSendPathQuery[] = [];
+  /** Every findAuthorizedTransfer() query in order. */
+  readonly transferQueries: AuthorizedTransferQuery[] = [];
+  /** x402 settlements on the chain (settleX402), in order. */
+  readonly x402Settlements: FakeX402Settlement[] = [];
 
   private readonly clock: Clock;
   private readonly startLedger: number;
@@ -594,6 +614,10 @@ export class FakeChain implements StellarGateway {
   private readonly pathHandlers: PathPaymentHandler[] = [];
   private readonly scripted: Scripted[] = [];
   private paths: StrictSendPath[] | ((query: StrictSendPathQuery) => StrictSendPath[]) = [];
+  /** The oldest ledger RPC still serves events and transactions for. */
+  private oldestLedger = 1;
+  /** While set, findAuthorizedTransfer() answers unavailable with this reason (RPC down). */
+  private transferLookupFailure: string | null = null;
 
   constructor(opts: FakeChainOptions) {
     const start = opts.startLedger ?? DEFAULT_START_LEDGER;
@@ -771,6 +795,36 @@ export class FakeChain implements StellarGateway {
     });
   }
 
+  // ── x402 settlements (setup) ────────────────────────────────────────────
+
+  /**
+   * A facilitator settled an x402 payment (plan 5.4): a transaction (`hash`, default derived) in
+   * `ledger` (default the current one) emitting the SAC transfer event of `asset` (default Circle
+   * USDC) from → to of `amount`, with `from`'s auth entry carrying `nonce`; successful false for one
+   * that failed. Balances do not move. Returns the transaction hash.
+   */
+  settleX402(s: { from: string; to: string; amount: AmountLike; nonce: bigint | string; asset?: string; ledger?: number; hash?: string; successful?: boolean }): string {
+    setupAccountId(s.from);
+    setupHolder(s.to);
+    const asset = s.asset ?? sacContractId("USDC");
+    setupContractId(asset);
+    const ledger = s.ledger ?? this.currentLedger().sequence;
+    const nonce = BigInt(s.nonce).toString();
+    const txHash = (s.hash ?? Buffer.from(hash(Buffer.from(`x402:${this.x402Settlements.length}:${s.from}:${s.to}:${nonce}:${ledger}`))).toString("hex")).toLowerCase();
+    this.x402Settlements.push({ asset, from: s.from, to: s.to, amount: setupAmount(s.amount, "amount", I128_MAX).toString(), nonce, ledger, hash: txHash, successful: s.successful ?? true });
+    return txHash;
+  }
+
+  /** RPC keeps events and transactions from `ledger` on (default: from ledger 1): an older window is unavailable. */
+  setOldestLedger(ledger: number): void {
+    this.oldestLedger = ledger;
+  }
+
+  /** findAuthorizedTransfer() answers unavailable with `reason`, as with RPC down, until called with null. */
+  failTransferLookups(reason: string | null): void {
+    this.transferLookupFailure = reason;
+  }
+
   // ── StellarGateway ──────────────────────────────────────────────────────
 
   async latestLedger(): Promise<{ sequence: number; closeTime: number }> {
@@ -852,6 +906,33 @@ export class FakeChain implements StellarGateway {
     const hashLower = hashHex.toLowerCase();
     const found = this.results.get(hashLower);
     return found ? copyResult(found) : { status: "unknown", hash: hashLower };
+  }
+
+  /** The same answers as @pera/stellar findAuthorizedTransfer, over the settlements settleX402 put on the chain. */
+  async findAuthorizedTransfer(query: AuthorizedTransferQuery): Promise<AuthorizedTransferResult> {
+    this.transferQueries.push({ ...query });
+    if (this.transferLookupFailure !== null) return { status: "unavailable", reason: this.transferLookupFailure };
+    if (query.startLedger > query.endLedger) throw new PeraError("invalid_ledger", "startLedger must not be after endLedger", { details: { field: "startLedger" } });
+    if (this.oldestLedger > query.startLedger) {
+      return { status: "unavailable", reason: `ledger ${query.startLedger} is older than the oldest ledger RPC keeps (${this.oldestLedger})` };
+    }
+    const latestLedger = this.currentLedger().sequence;
+    const last = Math.min(query.endLedger, latestLedger);
+    const matches = this.x402Settlements.filter(
+      (s) =>
+        s.asset === query.asset &&
+        s.from === query.from &&
+        s.to === query.to &&
+        s.amount === query.amount &&
+        s.nonce === BigInt(query.nonce).toString() &&
+        s.ledger >= query.startLedger &&
+        s.ledger <= last,
+    );
+    const landed = matches.find((s) => s.successful);
+    if (landed) return { status: "found", txHash: landed.hash, ledger: landed.ledger, successful: true, latestLedger };
+    if (latestLedger <= query.endLedger) return { status: "not_yet", latestLedger };
+    const failed = matches[0];
+    return failed ? { status: "found", txHash: failed.hash, ledger: failed.ledger, successful: false, latestLedger } : { status: "absent", latestLedger };
   }
 
   async contractSpec(contractId: string): Promise<contract.Spec> {

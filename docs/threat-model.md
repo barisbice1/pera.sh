@@ -97,7 +97,7 @@ pera has a single signer for all users. If the authorization key and the app sec
 | 1. fixed | deny | `network_not_testnet`, `source_not_owner`, `forbidden_op` (setOptions, accountMerge), `pera_data_key`, `pera_message`, `swap_recipient_not_owner`, `bridge_destination_missing`, `bridge_destination_mismatch`, `bridge_domain_not_base`, `x402_offer_unsupported` |
 | 2. allowlists | deny | `write_allowlist`, `pay_allowlist` |
 | 3. caps | deny | `cap.per_call`, `cap.daily` |
-| pipeline | deny | `too_many_pending`, `signer_removed`, `pay_url_blocked`, `swap_xdr_rejected` (a swap route's transaction that pays anyone but the owner is denied with the fixed rule `swap_recipient_not_owner`) |
+| pipeline | deny | `too_many_pending`, `signer_removed`, `pay_url_blocked`, `swap_xdr_rejected` (a swap route's transaction that pays anyone but the owner is denied with the fixed rule `swap_recipient_not_owner`). Once an earlier step of the call landed, the same refusal fails the call with `step_not_allowed` and the rule instead. |
 | 4. auto | allow (`grant_allow`) only if every condition below holds; otherwise ask | `no_grant`, `grant_expired`, `grant_ended`, `grant_record_mismatch`, `agent_not_in_grant`, `tool_not_auto`, `grant_rules_violation`, `not_fully_decoded`, `simulation_failed`, `asset_without_cap`, `call_not_allowed`, `creditor_not_allowed`, `op_not_auto`, `max_time_missing`, `max_time_too_far`, `preconditions_not_allowed`, `auth_expiration_too_far`, `approve_expiration_too_far`, `fee_too_high`, `swap_min_out`, `slippage_too_high` |
 
 Stages 1-3 never read the grant.
@@ -160,7 +160,7 @@ The hash of these rules is what the owner signs into `pera.grant`. Changing any 
 | **API restart** | Before the API listens, `grants.expire()` ends grants whose expiry passed during the outage. Then `approvals.reconcile()` runs:<br>- `preparing` and `awaiting_signature` cards go back to `pending`, because signing sessions live in process memory;<br>- `submitting` cards settle by their recorded outcome or a chain lookup;<br>- `received` and `running` operations become `unknown` if a signature was handed out, `failed` (`interrupted`) if nothing was signed, or the outcome of a chain lookup.<br>If either step throws, the process exits. |
 | **Relayer** | It is a separate process. Burned rows wait in Postgres, and the relayer resumes from the row state. That state includes the `receiveMessage` hashes it sent (`mint_txs_sent`, written right after the broadcast, before the receipt wait), so it sends no second copy while one from before the restart is pending. A hash is lost only if the relayer stops before writing it. Anyone may mint in the meantime (section 7). |
 | **Privy** | Nobody can sign, neither the owner (`signRawHash` runs in Privy) nor pera. Auto calls fail with `privy_failed` or `privy_unavailable`.<br>While Privy's JWKS cannot be fetched, identity tokens keep verifying with the last fetched keys, each until its own expiry. A key Privy rotated out stays accepted until a fetch succeeds.<br>`GET /v1/me` blanks only the signer section, so the kill switch stays reachable. The emergency page cannot work either, because it needs Privy. |
-| **Stellar RPC or Horizon** | Nothing can be built, simulated or submitted. A submission without an answer is `unknown`, and `approvals.resolveUnknown` settles it later. |
+| **Stellar RPC or Horizon** | Nothing can be built, simulated or submitted. A submission without an answer is `unknown`, and `approvals.resolveUnknown` settles it later. An `unknown` x402 payment waits for RPC with its spend counted; if RPC no longer holds the ledgers it could have settled in (an outage longer than RPC's retention), it stays `unknown` and counts until it leaves the 24 h window. |
 
 ## 7. What the owner can do without pera
 
@@ -351,7 +351,7 @@ Messages that start with `pera:` (after leading whitespace, case-insensitive) ar
   - Privy allowed origins set to exactly these two origins.
 
   Both sites live in other repositories, so this repository cannot show that these hold. This repository's CI (`.github/workflows/ci.yml`) installs, typechecks, runs the custody check and runs the tests. It deploys nothing.
-- **Stellar RPC and Horizon** (SDF's testnet endpoints by default) for chain state, ledger numbers and simulation. pera computes every hash from the XDR itself and checks signatures locally. Policy decisions still use simulation results and ledger numbers from these endpoints.
+- **Stellar RPC and Horizon** (SDF's testnet endpoints by default) for chain state, ledger numbers and simulation. pera computes every hash from the XDR itself and checks signatures locally. Policy decisions still use simulation results and ledger numbers from these endpoints. The outcome of an `unknown` x402 payment comes from RPC `getEvents` and `getTransaction` alone: an RPC that invents a settlement makes the call `succeeded`; one that hides a settlement makes it `failed` (`x402_not_settled`) and releases its spend, so the daily cap counts that payment too low.
 - **Circle Iris and the MessageTransmitterV2 contract** for the bridge. The contract checks the attestation on chain; the relayer checks the message against the row.
 
 **Untrusted** (pera limits them):

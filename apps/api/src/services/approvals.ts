@@ -10,7 +10,7 @@
  * to pending, and decides a submitting card by the step's recorded outcome or its transaction on chain;
  * expire() does the same for a card left submitting with no run of this process driving it.
  */
-import { PeraError, errorMessage, withKeyLock } from "@pera/core";
+import { LEDGER_SECONDS, PeraError, STELLAR_NETWORK, errorMessage, isPeraError, withKeyLock } from "@pera/core";
 import {
   OPEN_APPROVAL_STATUSES,
   getApproval,
@@ -39,9 +39,10 @@ import {
   type Operation,
 } from "@pera/db";
 import type { Decision, JsonValue, RequestFacts } from "@pera/policy";
-import type { SubmitResult } from "@pera/stellar";
+import type { AuthorizedTransferResult, SubmitResult } from "@pera/stellar";
 import { normaliseSignature, verifySignature } from "@pera/stellar/pure";
 import type { AppContext } from "../context";
+import { paymentAuthorizationOf, settledPaymentOutcome, settlementQuery } from "../tools/pay-step";
 import type { AgentCaller, ApprovalCard, BuiltStep, SigningRequest, StepOutcome, StepSigner, ToolContext, ToolRegistry, ToolResult } from "../tools/types";
 import { buildCard, cardMovedValue, compareCards, type CardStep } from "./card";
 import { loadOwner } from "./loaders";
@@ -96,6 +97,9 @@ export const STUCK_SUBMITTING_MS = 2 * 60_000;
  * (about six ledgers).
  */
 export const NOT_FOUND_GRACE_MS = 30_000;
+
+/** NOT_FOUND_GRACE_MS in ledgers, for what expires at a ledger rather than a time (an x402 payment's authorization). */
+export const NOT_FOUND_GRACE_LEDGERS = Math.ceil(NOT_FOUND_GRACE_MS / (LEDGER_SECONDS * 1000));
 
 type ApprovalRef = Pick<Approval, "id" | "userId" | "operationId">;
 type CardApproval = Approval<ApprovalCard>;
@@ -173,6 +177,15 @@ export function createApprovalsService(ctx: AppContext, deps: { events: EventsSe
       return Math.max(1, def.steps(state.intent).length);
     } catch {
       return 1;
+    }
+  }
+
+  /** Step `step`'s label as the tool names it, for a step that could not be built; null if unknown. */
+  function stepLabel(def: ToolDef, state: OperationState, step: number): string | null {
+    try {
+      return def.steps(state.intent)[step] ?? null;
+    } catch {
+      return null;
     }
   }
 
@@ -466,7 +479,16 @@ export function createApprovalsService(ctx: AppContext, deps: { events: EventsSe
       ({ built } = await buildSignable(step, async () => ({ built: await def.build(state.intent, step, state.outcomes.slice(0, step), ready) })));
       decision = await checkAndReserve(op, tctx.owner.address, a.card.facts, state, step, built);
     } catch (e) {
-      // The earlier steps are on chain; the owner can prepare this one again.
+      // A refusal (the pay guard, a route transaction pera refuses to sign) can never be approved: the
+      // approval fails at once, like the deny below (plan 5.5).
+      const refused = pipelineDeny(e);
+      if (refused) {
+        const label = stepLabel(def, state, step);
+        const message = `Step ${step + 1}${label === null ? "" : ` (${label})`} is no longer allowed: ${refused.reason}`;
+        await failApproval(ref, op, state, { code: "step_not_allowed", message }, refused.rule);
+        return null;
+      }
+      // Anything else (RPC down, a quote that failed): the earlier steps are on chain; the owner can prepare this one again.
       ctx.log.warn({ approvalId: ref.id, step, err: errorMessage(e) }, "the next step could not be built");
       await backToPending(ref, ["submitting"], { step });
       return null;
@@ -624,6 +646,10 @@ export function createApprovalsService(ctx: AppContext, deps: { events: EventsSe
     if (ev.kind === "sign") return { approval: await view(ev.approval, op), refreshed: false };
     if (ev.kind === "error") {
       retire(s);
+      // The pay guard refused the payment's own 402 read before anything was signed: the same deny
+      // as at the card's read (plan 5.4), never a card to approve again.
+      const refused = pipelineDeny(ev.error);
+      if (refused) return closeDenied(a, op, state, refused, card);
       await backToPending(a, ["preparing", "awaiting_signature"]);
       throw ev.error;
     }
@@ -796,15 +822,104 @@ export function createApprovalsService(ctx: AppContext, deps: { events: EventsSe
   // ── unknown outcomes ────────────────────────────────────────────────────
 
   /**
+   * Step `index` of an unknown operation turned out to have landed (its outcome is recorded): the call
+   * finishes when it was the last step (an approval in unknown stays unknown, which is terminal;
+   * approval_status reads this result), else it fails, because the steps after it never ran.
+   */
+  async function finishLanded(op: Operation, state: OperationState, index: number, approval: Approval | null): Promise<void> {
+    const approvalId = approval?.id ?? null;
+    const def = toolFor(op.tool);
+    if (index + 1 >= stepCount(def, state)) {
+      await finishOperation({
+        ctx,
+        events: deps.events,
+        op,
+        def,
+        state,
+        tctx: await toolContextFor(ctx, op),
+        mode: op.mode ?? (approval ? "ask" : "auto"),
+        approvalId,
+        settleFrom: ["unknown", "reserved"],
+        from: ["unknown"],
+      });
+      return;
+    }
+    await settleSpend(ctx.db, { userId: op.userId, operationId: op.id, from: ["unknown"], now: nowDate() });
+    await releaseReserved(ctx, op);
+    const error = { code: "interrupted", message: `Step ${index + 1} landed after all, but the steps after it never ran.` };
+    await patchOperation(ctx, op, { status: "failed", result: failedResult(op, error, state.outcomes, approvalId) }, ["unknown"]);
+  }
+
+  /** Operations whose settlement lookup was unavailable, logged once each. */
+  const settlementLookupLogged = new Set<string>();
+
+  /**
+   * An x402 payment whose settlement is unknown (plan 5.2, 5.4). The facilitator submits it, so there
+   * is no hash to look up: the owner's transfer to the payee carrying the signed nonce is searched for
+   * in the ledgers the authorization could land in. Settled → the call succeeds with the settlement
+   * hash and the spend is settled. None once the expiry ledger is NOT_FOUND_GRACE_LEDGERS behind → the
+   * authorization can never be used: the spend is released and the call fails. Otherwise it waits
+   * (false) with the spend still counted: the window has not closed, RPC no longer holds it or failed,
+   * or the outcome was stored before the authorization was kept.
+   */
+  async function resolveUnknownPayment(op: Operation): Promise<boolean> {
+    if (op.status !== "unknown") return false;
+    const state = readState(op);
+    const index = state.outcomes.length - 1;
+    const outcome = state.outcomes[index];
+    if (outcome?.status === "succeeded" && outcome.chainTxs.some((t) => t.kind === "x402_settlement")) {
+      // Only the found branch below saves this outcome on an unknown call: that pass stopped before
+      // the call finished (a database error, a restart), so it finishes now, without looking again.
+      await finishLanded(op, state, index, await getApprovalByOperation(ctx.db, op.userId, op.id));
+      return true;
+    }
+    const authorization = paymentAuthorizationOf(outcome);
+    if (!outcome || !authorization) return false;
+    let found: AuthorizedTransferResult;
+    try {
+      found = await ctx.stellar.findAuthorizedTransfer(settlementQuery(authorization));
+    } catch (e) {
+      // RPC errors come back as unavailable; a throw is a query the gateway refused. Only its code is
+      // logged: an error message may carry the RPC URL.
+      found = { status: "unavailable", reason: isPeraError(e) ? e.code : "lookup_failed" };
+    }
+    if (found.status === "unavailable" || found.status === "not_yet") {
+      if (found.status === "unavailable" && !settlementLookupLogged.has(op.id)) {
+        settlementLookupLogged.add(op.id);
+        ctx.log.warn({ operationId: op.id, reason: found.reason }, "x402 settlement lookup unavailable; the payment stays unknown and its spend counted");
+      }
+      return false;
+    }
+    const approval = await getApprovalByOperation(ctx.db, op.userId, op.id);
+    if (found.status === "found" && found.successful) {
+      settlementLookupLogged.delete(op.id);
+      await recordChainTx(ctx.db, { userId: op.userId, operationId: op.id, network: STELLAR_NETWORK, hash: found.txHash, kind: "x402_settlement", status: "succeeded", now: nowDate() });
+      state.outcomes = [...state.outcomes.slice(0, index), settledPaymentOutcome(outcome, found.txHash)];
+      await saveState(ctx, op, state);
+      await finishLanded(op, state, index, approval);
+      return true;
+    }
+    // Absent, or only failed attempts (which changed nothing, the nonce included): final once RPC is past the grace.
+    if (found.latestLedger < authorization.expiration_ledger + NOT_FOUND_GRACE_LEDGERS) return false;
+    settlementLookupLogged.delete(op.id);
+    const error = { code: "x402_not_settled", message: `The signed payment was not settled before it expired at ledger ${authorization.expiration_ledger}; nothing was spent.` };
+    const moved = await patchOperation(ctx, op, { status: "failed", result: failedResult(op, error, state.outcomes.slice(0, index), approval?.id ?? null) }, ["unknown"]);
+    // Only the call this pass decided frees its spend.
+    if (moved) await releaseSpend(ctx.db, { userId: op.userId, operationId: op.id, from: ["unknown", "reserved"], now: nowDate() });
+    return moved !== null;
+  }
+
+  /**
    * An operation whose outcome was unknown: its transaction is looked up once. Found → the outcome is
    * recorded (failed on chain: the owner's fee stays settled, the rest is released). Not found → it never
    * landed once its maxTime is NOT_FOUND_GRACE_MS behind; before that, or with no maxTime, it waits
-   * (false), and so does an operation with no transaction to look up.
+   * (false). An x402 payment is looked up by its settlement (resolveUnknownPayment); any other
+   * operation with no transaction to look up waits too.
    */
   async function resolveUnknownOperation(op: Operation): Promise<boolean> {
     const tx = await openChainTx(op);
-    // An authorization entry, message or x402 payment: its fate stays unknown (plan 5.2).
-    if (!tx) return false;
+    // An authorization entry or message: its fate stays unknown (plan 5.2).
+    if (!tx) return resolveUnknownPayment(op);
     const state = readState(op);
     const index = Math.max(0, state.outcomes.length - 1);
     const approval = await getApprovalByOperation(ctx.db, op.userId, op.id);
@@ -825,27 +940,7 @@ export function createApprovalsService(ctx: AppContext, deps: { events: EventsSe
         await patchOperation(ctx, op, { status: "failed", result: failedResult(op, outcome.error ?? { code: "tx_failed", message: "The transaction failed." }, state.outcomes, approvalId) }, ["unknown"]);
         return true;
       }
-      const def = toolFor(op.tool);
-      if (index + 1 >= stepCount(def, state)) {
-        // An approval in unknown stays unknown (terminal); approval_status reads this result.
-        await finishOperation({
-          ctx,
-          events: deps.events,
-          op,
-          def,
-          state,
-          tctx: await toolContextFor(ctx, op),
-          mode: op.mode ?? (approval ? "ask" : "auto"),
-          approvalId,
-          settleFrom: ["unknown", "reserved"],
-          from: ["unknown"],
-        });
-      } else {
-        await settleSpend(ctx.db, { ...selector, from: ["unknown"] });
-        await releaseReserved(ctx, op);
-        const error = { code: "interrupted", message: `Step ${index + 1} landed after all, but the steps after it never ran.` };
-        await patchOperation(ctx, op, { status: "failed", result: failedResult(op, error, state.outcomes, approvalId) }, ["unknown"]);
-      }
+      await finishLanded(op, state, index, approval);
       return true;
     }
     // Not found: once the transaction can no longer land (and RPC has caught up with that ledger), it never will.
@@ -868,8 +963,9 @@ export function createApprovalsService(ctx: AppContext, deps: { events: EventsSe
 
   /**
    * Spend still counted as unknown past its validUntil (`validUntil`: the latest, in ms), of an operation
-   * resolveUnknownOperation does not decide. Not a transaction (authorization entry, message, x402
-   * payment): it stays spent (plan 5.2). Transactions are looked up: one landed → settled; failed on chain
+   * resolveUnknownOperation does not decide. Not a transaction (authorization entry, message): it stays
+   * spent (plan 5.2). An x402 payment never comes here: its spend carries no validUntil, and only
+   * resolveUnknownPayment decides it. Transactions are looked up: one landed → settled; failed on chain
    * → the owner's fee settled, the rest released; not found → never landed only once validUntil (its
    * maxTime) is NOT_FOUND_GRACE_MS behind, waiting until then. An unknown operation with an open
    * transaction belongs to resolveUnknownOperation, which may be waiting on it: left alone (false).

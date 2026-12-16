@@ -1,19 +1,37 @@
-import { PeraError, STELLAR_NETWORK, XLM_SAC, type Tool } from "@pera/core";
+import { PeraError, STELLAR_NETWORK, USDC, XLM_SAC, type Tool } from "@pera/core";
 import { stellarTxUrl } from "@pera/core/explorer";
-import { endGrant, getGrant, getOperation, listApprovals, listChainTxs, listOperations, listSpendByOperation, type Db, type GrantEndReason } from "@pera/db";
+import {
+  endGrant,
+  getGrant,
+  getOperation,
+  listApprovals,
+  listChainTxs,
+  listExpiredUnknownSpend,
+  listOperations,
+  listSpendByOperation,
+  updateOperation,
+  type Db,
+  type GrantEndReason,
+} from "@pera/db";
 import { TEST_DB_TIMEOUT_MS } from "@pera/db/testing";
 import { RULES, type RequestFacts } from "@pera/policy";
 import { idempotencyKeyFor } from "@pera/privy";
 import { GRANT_DATA_NAME, txHashHex, txPreconditions } from "@pera/stellar";
 import { sep53HashHex } from "@pera/stellar/pure";
 import { ALICE } from "@pera/stellar/testing";
-import { OTHER_CONTRACT, STRANGER, swapTx, type FakeReply } from "@pera/swap/testing";
-import { Account, Asset, Keypair, Networks, Operation, TransactionBuilder } from "@stellar/stellar-sdk";
-import { afterAll, afterEach, beforeAll, describe, expect, it } from "vitest";
+import { computeDestMin } from "@pera/swap";
+import { OTHER_CONTRACT, STRANGER, classicTx, quoteRouterBody, swapTx, type FakeReply } from "@pera/swap/testing";
+import type { Resolver } from "@pera/x402";
+import { FAKE_PAY_TO, startFakeX402 } from "@pera/x402/testing";
+import { Account, Asset, Config, Keypair, Networks, Operation, TransactionBuilder } from "@stellar/stellar-sdk";
+import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import { z } from "zod";
 import type { AppContext, StellarGateway } from "../context";
 import {
+  TESTNET_USDC,
   TEST_DEMO_CONTRACT_ID,
+  TEST_DEMO_HOST,
+  TEST_PUBLIC_IP,
   TEST_SOROSWAP_ROUTER,
   activateTestGrant,
   buildTestContext,
@@ -26,10 +44,12 @@ import {
   type TestOwner,
 } from "../testing";
 import { decimalAmount, inputBase } from "../tools/common";
-import { decodeTx, ownerSorobanCall, txStep } from "../tools/steps";
+import { payTool } from "../tools/pay";
+import type { PaymentAuthorization } from "../tools/pay-step";
+import { decodeTx, ownerSorobanCall, txExplorerUrl, txStep } from "../tools/steps";
 import { swapTool } from "../tools/swap";
-import type { AgentCaller, ToolContext, ToolDefinition, ToolRegistry, ToolResult } from "../tools/types";
-import { NOT_FOUND_GRACE_MS, createApprovalsService } from "./approvals";
+import type { AgentCaller, StepOutcome, ToolContext, ToolDefinition, ToolRegistry, ToolResult } from "../tools/types";
+import { NOT_FOUND_GRACE_LEDGERS, NOT_FOUND_GRACE_MS, createApprovalsService } from "./approvals";
 import { deploymentDefaultPolicy, loadUsage } from "./loaders";
 import { MAX_BAD_SEQUENCE_RETRIES, createOperationsService } from "./operations";
 import { STILL_RUNNING_MESSAGE, UNKNOWN_MESSAGE } from "./pipeline";
@@ -166,6 +186,7 @@ function stallingGateway(chain: FakeChain, opts: { forward: boolean }): StellarG
       return new Promise(() => {});
     },
     lookup: (h) => chain.lookup(h),
+    findAuthorizedTransfer: (q) => chain.findAuthorizedTransfer(q),
     contractSpec: (c) => chain.contractSpec(c),
     strictSendPaths: (q) => chain.strictSendPaths(q),
     submitted,
@@ -267,6 +288,14 @@ async function autoOwner(grant: { expiresInMs?: number } = {}): Promise<Setup & 
   const policy = { ...deploymentDefaultPolicy(tc.ctx), payPayees: [s.dest] };
   const g = await activateTestGrant(tc, s.owner, { autoTools: ["sign", "write"], agentTokenHashes: [s.caller.tokenHash], policy, ...grant });
   return { ...s, grantId: g.grant.id, rulesHash: g.rulesHash };
+}
+
+/** An owner holding USDC whose active grant lets this agent pay without asking. */
+async function autoPayOwner(): Promise<{ owner: TestOwner; caller: AgentCaller }> {
+  const owner = await tc.createOwner({ usdc: "1000000000" });
+  const { caller } = await tc.createAgent(owner.userId);
+  await activateTestGrant(tc, owner, { autoTools: ["pay"], agentTokenHashes: [caller.tokenHash] });
+  return { owner, caller };
 }
 
 const pay = (destination: string, amount: string, extra: Record<string, unknown> = {}) => ({ reason: "settle the invoice", destination, amount, ...extra });
@@ -693,29 +722,148 @@ describe("runTool: auto", () => {
     expect((await spendOf(owner.userId, r.operation_id)).map((e) => e.state)).toEqual(["settled"]);
   });
 
-  it("a later step whose build is refused (swap_xdr_rejected, pay_url_blocked) fails the call, never a deny: what landed stays", async () => {
+  it("a later step whose build is refused (swap_xdr_rejected, pay_url_blocked) fails with step_not_allowed and the rule, never a deny: what landed stays", async () => {
     const refusals = [
-      new PeraError("swap_xdr_rejected", "pera refused the swap transaction: to is a stranger, not the owner", {
-        details: { step: "swap", problems: [{ code: "recipient_not_owner", message: "to is a stranger, not the owner" }] },
-      }),
-      new PeraError("pay_url_blocked", "Redirects are not followed (HTTP 302).", { details: { stage: "response", reason: "redirect", status: 302 } }),
-    ];
+      {
+        rule: "swap_recipient_not_owner",
+        error: new PeraError("swap_xdr_rejected", "pera refused the swap transaction: to is a stranger, not the owner", {
+          details: { step: "swap", problems: [{ code: "recipient_not_owner", message: "to is a stranger, not the owner" }] },
+        }),
+      },
+      { rule: "pay_url_blocked", error: new PeraError("pay_url_blocked", "Redirects are not followed (HTTP 302).", { details: { stage: "response", reason: "redirect", status: 302 } }) },
+    ] as const;
     for (const refusal of refusals) {
       const base = stepsTool(["step_one", "step_two"]);
       const tool: typeof base = {
         ...base,
         async build(intent, index, done, tctx) {
-          if (index === 1) throw refusal;
+          if (index === 1) throw refusal.error;
           return base.build(intent, index, done, tctx);
         },
       };
       const h = harness({ write: tool });
       const { owner, caller } = await autoOwner();
+      const before = tc.privy.rawSignCount;
       const r = expectStatus(await h.operations.runTool(caller, "write", { reason: "two calls" }), "failed");
-      expect(r.error).toEqual({ code: refusal.code, message: refusal.message });
+      expect(r.error).toEqual({
+        code: "step_not_allowed",
+        message: `Step 2 (step_two) is no longer allowed without the owner: ${RULES[refusal.rule].text} ${refusal.error.message}`,
+      });
       expect(r.tx_hashes).toHaveLength(1);
-      expect(await operationOf(owner.userId, r.operation_id)).toMatchObject({ status: "failed", verdict: "allow", result: r });
+      expect(tc.privy.rawSignCount).toBe(before + 1);
+      expect(await operationOf(owner.userId, r.operation_id)).toMatchObject({ status: "failed", verdict: "allow", rule: refusal.rule, result: r });
       expect((await spendOf(owner.userId, r.operation_id)).map((e) => e.state)).toEqual(["settled"]);
+      expect(await approvalsOf(owner.userId)).toEqual([]);
+    }
+  });
+
+  it.each([
+    ["answers the payment's own 402 read with a redirect", "redirect", 2],
+    ["moves to a private address before the payment's own 402 read", "private", 1],
+  ] as const)("denies a payment when the host %s (pay_url_blocked): nothing is signed, the reservation is freed", async (_name, turn, reads) => {
+    const sent: string[] = [];
+    let address = TEST_PUBLIC_IP;
+    const offer = { scheme: "exact", network: "stellar:testnet", asset: USDC.sac, amount: "100000", payTo: FAKE_PAY_TO, maxTimeoutSeconds: 60, extra: { areFeesSponsored: true } };
+    const paymentRequired = (url: URL) => Buffer.from(JSON.stringify({ x402Version: 2, resource: { url: url.href }, accepts: [offer] })).toString("base64");
+    const payFetch = tc.usePayFetch({
+      lookup: async () => [{ address, family: 4 }],
+      transport: async (url) => {
+        sent.push(url.href);
+        // The call's read gets the 402; the payment's own read, right after it, does not.
+        if (turn === "redirect" && sent.length >= 2) return new Response(null, { status: 302, headers: { location: "http://10.0.0.8/" } });
+        if (turn === "private") address = "10.0.0.8";
+        return new Response(JSON.stringify({ error: "payment required" }), { status: 402, headers: { "content-type": "application/json", "PAYMENT-REQUIRED": paymentRequired(url) } });
+      },
+    });
+    try {
+      const h = harness({ pay: payTool });
+      const { owner, caller } = await autoPayOwner();
+      const rawSigns = tc.privy.rawSignCount;
+      const r = expectStatus(await h.operations.runTool(caller, "pay", { reason: "weather for the trip", url: "https://demo.pera.test/weather" }), "denied");
+      expect(sent).toHaveLength(reads);
+      expect(r).toEqual({ status: "denied", operation_id: r.operation_id, tool: "pay", rule: "pay_url_blocked", reason: expect.any(String) });
+      expect(r.reason.startsWith(`${RULES.pay_url_blocked.text} `)).toBe(true);
+      expect(await operationOf(owner.userId, r.operation_id)).toMatchObject({ status: "denied", verdict: "deny", rule: "pay_url_blocked", result: r });
+      // Reserved once the call was allowed, freed with the deny.
+      expect(await spendOf(owner.userId, r.operation_id)).toEqual([{ asset: USDC.sac, amount: "100000", state: "released" }]);
+      expect(tc.privy.rawSignCount).toBe(rawSigns);
+      expect(await approvalsOf(owner.userId)).toEqual([]);
+      expect(h.events.forUser(owner.userId)).toEqual([]);
+    } finally {
+      await payFetch.close();
+      tc.usePayFetch();
+    }
+  });
+
+  it("a trustline, then a swap built to pay a stranger: failed step_not_allowed with swap_recipient_not_owner; the trustline stays, the swap is never signed", async () => {
+    const { owner, caller } = await newOwner();
+    const address = owner.wallet.address;
+    await activateTestGrant(tc, owner, { autoTools: ["swap"], agentTokenHashes: [caller.tokenHash] });
+    const nowSec = (): number => Math.floor(tc.clock.now() / 1000);
+    // 1 XLM → 2.3752475 Circle USDC (the recorded strict-send rate); otherAmountThreshold at exactly the slippage asked for.
+    const out = (amountIn: bigint): bigint => (amountIn * 23_752_475n) / 10_000_000n;
+    tc.useSoroswap({
+      quote: (body) => {
+        const b = body as { assetIn: string; assetOut: string; amount: string; slippageBps: number };
+        const amountOut = out(BigInt(b.amount));
+        const minOut = computeDestMin(amountOut, b.slippageBps).toString();
+        const path = [b.assetIn, b.assetOut];
+        return {
+          status: 201,
+          body: {
+            ...quoteRouterBody(),
+            assetIn: b.assetIn,
+            assetOut: b.assetOut,
+            amountIn: b.amount,
+            amountOut: amountOut.toString(),
+            otherAmountThreshold: minOut,
+            platform: "router",
+            rawTrade: { amountIn: b.amount, amountOutMin: minOut, path },
+            routePlan: [{ swapInfo: { protocol: "soroswap", path }, percent: "100" }],
+          },
+        };
+      },
+      build: (body) => {
+        if (!tc.chain.trustlineOf(address, "USDC")) {
+          // Soroswap's 428 for an owner without a USDC trustline, carrying the owner's unsigned changeTrust.
+          const changeTrust = classicTx({ source: address, ops: [Operation.changeTrust({ asset: TESTNET_USDC })], sequence: tc.chain.sequenceOf(address)!.toString(), maxTime: nowSec() + 180 });
+          return { status: 428, body: { action: "CREATE_TRUSTLINE", message: "Trustline required", actionData: { xdr: changeTrust, signer: address, assetCode: "USDC", assetIssuer: USDC.issuer } } };
+        }
+        // Once the trustline landed: the router swap as the owner's next transaction, paying a stranger.
+        const b = body as { quote: { assetIn: string; assetOut: string; amountIn: string; otherAmountThreshold: string }; from: string };
+        const envelope = swapTx({
+          kind: "router",
+          owner: b.from,
+          contract: TEST_SOROSWAP_ROUTER,
+          recipient: STRANGER,
+          tokenIn: b.quote.assetIn,
+          tokenOut: b.quote.assetOut,
+          amountIn: BigInt(b.quote.amountIn),
+          minOut: BigInt(b.quote.otherAmountThreshold),
+          sequence: tc.chain.sequenceOf(b.from)!.toString(),
+        });
+        return { status: 201, body: { xdr: envelope } };
+      },
+    });
+    try {
+      const h = harness({ swap: swapTool });
+      const before = tc.privy.rawSignCount;
+      const r = expectStatus(await h.operations.runTool(caller, "swap", { reason: "rebalance", asset_in: "XLM", asset_out: "USDC", amount: "1" }), "failed");
+      expect(r.error.code).toBe("step_not_allowed");
+      expect(r.error.message.startsWith(`Step 2 (swap) is no longer allowed without the owner: ${RULES.swap_recipient_not_owner.text} pera refused the swap transaction: `)).toBe(true);
+      expect(r.error.message).toContain(STRANGER);
+      expect(r.tx_hashes).toHaveLength(1);
+      // The trustline's signature only.
+      expect(tc.privy.rawSignCount).toBe(before + 1);
+      expect(tc.chain.trustlineOf(address, "USDC")).toMatchObject({ balance: 0n });
+      expect(await operationOf(owner.userId, r.operation_id)).toMatchObject({ status: "failed", verdict: "allow", rule: "swap_recipient_not_owner", result: r });
+      // The trustline's fee stays spent; nothing stays reserved.
+      const spend = await spendOf(owner.userId, r.operation_id);
+      expect(spend.filter((e) => e.state === "reserved")).toEqual([]);
+      expect(spend.some((e) => e.state === "settled")).toBe(true);
+      expect(await approvalsOf(owner.userId)).toEqual([]);
+    } finally {
+      tc.useSoroswap({});
     }
   });
 
@@ -1109,5 +1257,208 @@ describe("landed(): a transaction found on chain by a lookup", () => {
     expect(await operationOf(t.owner.userId, landed.operation_id)).toMatchObject({ status: "succeeded" });
     expect(await spendOf(t.owner.userId, landed.operation_id)).toEqual([{ ...XLM_1, state: "settled" }]);
     expect(b.events.ofType("bridge.burned", t.owner.userId)).toEqual([]);
+  });
+});
+
+// ---------------------------------------------------------------------------
+// x402: a payment whose settlement is unknown, looked up on chain
+// ---------------------------------------------------------------------------
+
+describe("resolveUnknown: an x402 payment whose settlement is unknown (plan 5.2, 5.4)", () => {
+  const loopback: Resolver = async () => [{ address: "127.0.0.1", family: 4 }];
+  const cleanup: Array<() => Promise<void> | void> = [];
+  const USDC_PAID = { asset: USDC.sac, amount: "100000" };
+
+  // @x402/stellar builds the payment with AssembledTransaction.build, which passes no allowHttp: the
+  // SDK's global flag decides whether the fake's plain-http RPC may be used. Test process only.
+  beforeAll(() => {
+    Config.setAllowHttp(true);
+  });
+  afterAll(() => {
+    Config.setDefault();
+  });
+  afterEach(async () => {
+    while (cleanup.length) await cleanup.pop()!();
+  });
+
+  /** Moves the clock until the FakeChain's latest ledger is `ledger`. */
+  function advanceTo(ledger: number): void {
+    const current = tc.chain.currentLedger().sequence;
+    if (ledger > current) tc.clock.advance((ledger - current) * 5_000);
+  }
+
+  /**
+   * An auto pay call whose paid request the facilitator refused after the signed authorization left
+   * pera: unknown, its spend counted, the authorization the owner's signer saw kept on the outcome.
+   */
+  async function unknownPayment(): Promise<{ h: Harness; owner: TestOwner; operationId: string; authorization: PaymentAuthorization }> {
+    const fake = await startFakeX402({ latestLedger: tc.chain.currentLedger().sequence, rejectPayment: true });
+    const host = `${TEST_DEMO_HOST}:${fake.host.split(":")[1]}`;
+    const payFetch = tc.usePayFetch({ allowHttpHost: host, transport: null, lookup: loopback });
+    const rpcBefore = tc.ctx.x402Rpc;
+    tc.ctx.x402Rpc = fake.rpcConfig;
+    cleanup.push(
+      () => fake.close(),
+      async () => {
+        await payFetch.close();
+        tc.usePayFetch();
+      },
+      () => {
+        tc.ctx.x402Rpc = rpcBefore;
+      },
+    );
+    const { owner, caller } = await autoPayOwner();
+    const h = harness({ pay: payTool });
+    const r = expectStatus(await h.operations.runTool(caller, "pay", { reason: "weather for the trip", url: `http://${host}/weather?city=Ankara` }), "unknown");
+    expect(fake.stats.paid).toBe(1);
+    const outcome = ((await operationOf(owner.userId, r.operation_id)).effects as { outcomes: StepOutcome[] }).outcomes[0]!;
+    expect(outcome).toMatchObject({ status: "unknown", error: { code: "x402_settlement_unconfirmed" }, unsubmitted: { kind: "x402", hash: null, validUntil: null } });
+    expect(outcome.error?.message).toContain("pera checks the chain");
+    const authorization = (outcome.result as { authorization: PaymentAuthorization }).authorization;
+    expect(authorization).toEqual({
+      owner: owner.wallet.address,
+      asset: USDC.sac,
+      pay_to: FAKE_PAY_TO,
+      amount: "100000",
+      nonce: expect.stringMatching(/^-?[0-9]+$/),
+      expiration_ledger: fake.config.latestLedger + 12,
+    });
+    // Counted until the lookup decides; with no validUntil the expired-spend pass never takes it.
+    const spend = await listSpendByOperation(tc.db, owner.userId, r.operation_id);
+    expect(spend.map((e) => ({ asset: e.asset, amount: e.amount, state: e.state, validUntil: e.validUntil }))).toEqual([{ ...USDC_PAID, state: "unknown", validUntil: null }]);
+    return { h, owner, operationId: r.operation_id, authorization };
+  }
+
+  const settle = (a: PaymentAuthorization, extra: { successful?: boolean; ledger?: number } = {}): string =>
+    tc.chain.settleX402({ from: a.owner, to: a.pay_to, amount: a.amount, nonce: a.nonce, asset: a.asset, ...extra });
+
+  it("found: succeeded with the settlement hash and the paid response it stored; the spend settles", async () => {
+    const { h, owner, operationId, authorization: a } = await unknownPayment();
+    const hash = settle(a);
+    expect(await h.approvals.resolveUnknown()).toBeGreaterThanOrEqual(1);
+    const op = await operationOf(owner.userId, operationId);
+    expect(op).toMatchObject({
+      status: "succeeded",
+      result: {
+        status: "succeeded",
+        mode: "auto",
+        tx_hashes: [hash],
+        explorer: [stellarTxUrl(hash)],
+        result: { http_status: 402, settlement_tx: hash, explorer: txExplorerUrl(hash), body: { untrusted: true } },
+      },
+    });
+    const paid = (op.result as { result: Record<string, unknown> }).result;
+    expect(paid).not.toHaveProperty("authorization");
+    expect(paid).not.toHaveProperty("valid_until_ledger");
+    expect(await spendOf(owner.userId, operationId)).toEqual([{ ...USDC_PAID, state: "settled" }]);
+    expect(await chainTxsOf(owner.userId, operationId)).toEqual([{ hash, status: "succeeded", network: STELLAR_NETWORK }]);
+    expect(h.events.ofType("operation.succeeded", owner.userId).map((e) => e.payload)).toEqual([{ operationId, tool: "pay", mode: "auto", status: "succeeded", txHashes: [hash] }]);
+    // Looked up by exactly what the owner signed, over the ledgers it could settle in.
+    expect(tc.chain.transferQueries.filter((q) => q.from === owner.wallet.address)).toEqual([
+      { asset: USDC.sac, from: owner.wallet.address, to: FAKE_PAY_TO, amount: "100000", nonce: a.nonce, startLedger: a.expiration_ledger - 121, endLedger: a.expiration_ledger },
+    ]);
+  });
+
+  it("absent once the authorization expired: failed x402_not_settled after the grace, the spend released; the decided call is left alone", async () => {
+    const { h, owner, operationId, authorization: a } = await unknownPayment();
+    // Its window is still open.
+    await h.approvals.resolveUnknown();
+    expect(await operationOf(owner.userId, operationId)).toMatchObject({ status: "unknown" });
+    // Expired, but RPC may lag behind: not settled is final NOT_FOUND_GRACE_LEDGERS later.
+    advanceTo(a.expiration_ledger + NOT_FOUND_GRACE_LEDGERS - 1);
+    await h.approvals.resolveUnknown();
+    expect(await operationOf(owner.userId, operationId)).toMatchObject({ status: "unknown" });
+    expect(await spendOf(owner.userId, operationId)).toEqual([{ ...USDC_PAID, state: "unknown" }]);
+
+    advanceTo(a.expiration_ledger + NOT_FOUND_GRACE_LEDGERS);
+    await h.approvals.resolveUnknown();
+    const op = await operationOf(owner.userId, operationId);
+    expect(op).toMatchObject({ status: "failed", result: { status: "failed", tx_hashes: [], error: { code: "x402_not_settled" } } });
+    expect((op.result as { error: { message: string } }).error.message).toBe(`The signed payment was not settled before it expired at ledger ${a.expiration_ledger}; nothing was spent.`);
+    expect(await spendOf(owner.userId, operationId)).toEqual([{ ...USDC_PAID, state: "released" }]);
+    expect(await chainTxsOf(owner.userId, operationId)).toEqual([]);
+
+    // Only an unknown call is ever looked up or changed.
+    const queries = tc.chain.transferQueries.length;
+    settle(a, { ledger: a.expiration_ledger });
+    await h.approvals.resolveUnknown();
+    expect(await operationOf(owner.userId, operationId)).toMatchObject({ status: "failed", result: op.result });
+    expect(await spendOf(owner.userId, operationId)).toEqual([{ ...USDC_PAID, state: "released" }]);
+    expect(tc.chain.transferQueries.slice(queries).filter((q) => q.from === owner.wallet.address)).toEqual([]);
+  });
+
+  it("a settlement that failed on chain changes nothing: not settled once the authorization expired", async () => {
+    const { h, owner, operationId, authorization: a } = await unknownPayment();
+    settle(a, { successful: false });
+    await h.approvals.resolveUnknown();
+    expect(await operationOf(owner.userId, operationId)).toMatchObject({ status: "unknown" });
+    advanceTo(a.expiration_ledger + NOT_FOUND_GRACE_LEDGERS);
+    await h.approvals.resolveUnknown();
+    expect(await operationOf(owner.userId, operationId)).toMatchObject({ status: "failed", result: { error: { code: "x402_not_settled" } } });
+    expect(await spendOf(owner.userId, operationId)).toEqual([{ ...USDC_PAID, state: "released" }]);
+    expect(await chainTxsOf(owner.userId, operationId)).toEqual([]);
+  });
+
+  it("unavailable (RPC failing, or no longer holding the window): stays unknown with its spend counted, logged once", async () => {
+    const { h, owner, operationId, authorization: a } = await unknownPayment();
+    const warn = vi.spyOn(tc.ctx.log, "warn");
+    cleanup.push(
+      () => warn.mockRestore(),
+      () => tc.chain.failTransferLookups(null),
+      () => tc.chain.setOldestLedger(1),
+    );
+    const logged = () => warn.mock.calls.filter(([fields]) => (fields as unknown as { operationId?: unknown } | undefined)?.operationId === operationId);
+
+    tc.chain.failTransferLookups("RPC is down");
+    advanceTo(a.expiration_ledger + 100);
+    await h.approvals.resolveUnknown();
+    await h.approvals.resolveUnknown();
+    expect(await operationOf(owner.userId, operationId)).toMatchObject({ status: "unknown" });
+    expect(await spendOf(owner.userId, operationId)).toEqual([{ ...USDC_PAID, state: "unknown" }]);
+    expect(logged()).toHaveLength(1);
+
+    // RPC answers again but has pruned the window's first ledgers: never clamped, still unknown.
+    tc.chain.failTransferLookups(null);
+    tc.chain.setOldestLedger(a.expiration_ledger - 100);
+    await h.approvals.resolveUnknown();
+    expect(await operationOf(owner.userId, operationId)).toMatchObject({ status: "unknown" });
+    expect(await spendOf(owner.userId, operationId)).toEqual([{ ...USDC_PAID, state: "unknown" }]);
+    expect(logged()).toHaveLength(1);
+    // Nor does the expired-spend pass ever see it.
+    expect((await listExpiredUnknownSpend(tc.db, new Date(tc.clock.now() + 365 * 86_400_000))).filter((e) => e.operationId === operationId)).toEqual([]);
+  });
+
+  it("an outcome stored before the authorization was kept stays unknown with its spend counted, and is never looked up", async () => {
+    const { h, owner, operationId } = await unknownPayment();
+    const state = (await operationOf(owner.userId, operationId)).effects as { outcomes: StepOutcome[] };
+    const [outcome] = state.outcomes;
+    const older = Object.fromEntries(Object.entries(outcome!.result as Record<string, unknown>).filter(([key]) => key !== "authorization"));
+    await updateOperation(tc.db, { id: operationId, userId: owner.userId, patch: { effects: { ...state, outcomes: [{ ...outcome, result: older }] } }, now: new Date(tc.clock.now()) });
+    const queries = tc.chain.transferQueries.length;
+    advanceTo(tc.chain.currentLedger().sequence + 500);
+    await h.approvals.resolveUnknown();
+    expect(await operationOf(owner.userId, operationId)).toMatchObject({ status: "unknown" });
+    expect(await spendOf(owner.userId, operationId)).toEqual([{ ...USDC_PAID, state: "unknown" }]);
+    expect(tc.chain.transferQueries.slice(queries).filter((q) => q.from === owner.wallet.address)).toEqual([]);
+  });
+
+  it("a restart after the settlement was found and saved, before the call finished: the next pass finishes it without looking again", async () => {
+    const { owner, operationId, authorization: a } = await unknownPayment();
+    const hash = settle(a);
+    const db = dyingDb(tc.db, (sql, params) => operationStatusUpdate("succeeded")(sql, params) && params.includes(operationId));
+    const before = harness({ pay: payTool }, { ctx: { ...tc.ctx, db } });
+    void before.approvals.resolveUnknown();
+    await db.sprung;
+    expect(await operationOf(owner.userId, operationId)).toMatchObject({ status: "unknown", effects: { outcomes: [{ status: "succeeded" }] } });
+    const queries = tc.chain.transferQueries.length;
+
+    const after = harness({ pay: payTool });
+    await after.approvals.resolveUnknown();
+    expect(await operationOf(owner.userId, operationId)).toMatchObject({ status: "succeeded", result: { status: "succeeded", tx_hashes: [hash], result: { settlement_tx: hash } } });
+    expect(await spendOf(owner.userId, operationId)).toEqual([{ ...USDC_PAID, state: "settled" }]);
+    expect(await chainTxsOf(owner.userId, operationId)).toEqual([{ hash, status: "succeeded", network: STELLAR_NETWORK }]);
+    expect(after.events.ofType("operation.succeeded", owner.userId)).toHaveLength(1);
+    // Finished from what the first pass saved: not looked up again.
+    expect(tc.chain.transferQueries.slice(queries).filter((q) => q.from === owner.wallet.address)).toEqual([]);
   });
 });

@@ -821,3 +821,57 @@ describe("FakeChain contract specs and strict-send paths", () => {
     expect(chain.pathQueries).toHaveLength(0);
   });
 });
+
+describe("FakeChain x402 settlements", () => {
+  const owner = StrKey.encodeEd25519PublicKey(Buffer.alloc(32, 0x0a));
+  const payee = StrKey.encodeEd25519PublicKey(Buffer.alloc(32, 0x0b));
+  /** The payment's window: the 121 ledgers through `end`. */
+  const window = (end: number, over: Partial<{ amount: string; nonce: string; to: string }> = {}) => ({
+    asset: USDC.sac,
+    from: owner,
+    to: over.to ?? payee,
+    amount: over.amount ?? "100000",
+    nonce: over.nonce ?? "42",
+    startLedger: end - 121,
+    endLedger: end,
+  });
+
+  it("finds a settlement by asset, payer, payee, amount and nonce inside the window, and records every query", async () => {
+    const end = chain.currentLedger().sequence + 10;
+    const hash = chain.settleX402({ from: owner, to: payee, amount: 100_000n, nonce: 42n });
+    expect(sacContractId("USDC")).toBe(USDC.sac);
+    const latestLedger = chain.currentLedger().sequence;
+    expect(await chain.findAuthorizedTransfer(window(end))).toEqual({ status: "found", txHash: hash, ledger: latestLedger, successful: true, latestLedger });
+    // Anything else of the payment differs: not this one, and the window is still open.
+    for (const over of [{ amount: "100001" }, { nonce: "43" }, { to: StrKey.encodeEd25519PublicKey(Buffer.alloc(32, 0x0c)) }]) {
+      expect(await chain.findAuthorizedTransfer(window(end, over))).toEqual({ status: "not_yet", latestLedger });
+    }
+    expect(chain.transferQueries).toHaveLength(4);
+    expect(chain.transferQueries[0]).toEqual(window(end));
+  });
+
+  it("is not_yet while the window is open, then absent; a settlement that only failed counts once it closed", async () => {
+    const end = chain.currentLedger().sequence + 2;
+    expect(await chain.findAuthorizedTransfer(window(end))).toMatchObject({ status: "not_yet" });
+    chain.settleX402({ from: owner, to: payee, amount: "100000", nonce: "42", successful: false, hash: "f".repeat(64) });
+    expect(await chain.findAuthorizedTransfer(window(end))).toMatchObject({ status: "not_yet" });
+    clock.advance(15_000);
+    expect(await chain.findAuthorizedTransfer(window(end))).toMatchObject({ status: "found", txHash: "f".repeat(64), successful: false, latestLedger: end + 1 });
+    expect(await chain.findAuthorizedTransfer(window(end, { nonce: "7" }))).toEqual({ status: "absent", latestLedger: end + 1 });
+    // One after the window does not count.
+    chain.settleX402({ from: owner, to: payee, amount: "100000", nonce: "8" });
+    expect(await chain.findAuthorizedTransfer(window(end, { nonce: "8" }))).toEqual({ status: "absent", latestLedger: end + 1 });
+  });
+
+  it("is unavailable below the retention floor or while lookups fail, and refuses a window that ends before it starts", async () => {
+    const end = chain.currentLedger().sequence;
+    chain.setOldestLedger(end - 100);
+    expect(await chain.findAuthorizedTransfer(window(end))).toEqual({ status: "unavailable", reason: `ledger ${end - 121} is older than the oldest ledger RPC keeps (${end - 100})` });
+    chain.setOldestLedger(1);
+    chain.failTransferLookups("RPC is down");
+    expect(await chain.findAuthorizedTransfer(window(end))).toEqual({ status: "unavailable", reason: "RPC is down" });
+    chain.failTransferLookups(null);
+    expect(await chain.findAuthorizedTransfer(window(end))).toMatchObject({ status: "not_yet" });
+    await expect(chain.findAuthorizedTransfer({ ...window(end), startLedger: end + 1 })).rejects.toMatchObject({ code: "invalid_ledger" });
+  });
+});

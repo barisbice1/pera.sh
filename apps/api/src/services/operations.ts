@@ -49,6 +49,15 @@ function issuesMessage(issues: ReadonlyArray<{ path: readonly PropertyKey[]; mes
 
 type Verdicted = { verdict: "deny" | "ask" | "allow"; rule: string; reason: string };
 
+/** Step `index`'s label as the tool names it, for a step that could not be built; null if unknown. */
+function stepLabel(def: ToolDef, intent: JsonValue, index: number): string | null {
+  try {
+    return def.steps(intent)[index] ?? null;
+  } catch {
+    return null;
+  }
+}
+
 /** One tool call in flight: what every stage after the operations row needs. */
 interface Call {
   caller: AgentCaller;
@@ -194,11 +203,14 @@ export function createOperationsService(
     });
   }
 
-  /** A later step (or a rebuilt one) that is no longer allowed: the call fails; what already landed stays (bridge: approved_only). */
-  async function stepRefused(call: Call, index: number, built: BuiltStep, d: Decision): Promise<ToolResult> {
+  /**
+   * A later step (or a rebuilt one) that is no longer allowed, or whose build was refused: the call
+   * fails; what already landed stays (bridge: approved_only).
+   */
+  async function stepRefused(call: Call, index: number, label: string | null, d: Decision): Promise<ToolResult> {
     const result = failedResult(
       call.op,
-      { code: "step_not_allowed", message: `Step ${index + 1} (${built.label}) is no longer allowed without the owner: ${d.reason}` },
+      { code: "step_not_allowed", message: `Step ${index + 1}${label === null ? "" : ` (${label})`} is no longer allowed without the owner: ${d.reason}` },
       call.state.outcomes,
     );
     await releaseReserved(ctx, call.op);
@@ -260,9 +272,14 @@ export function createOperationsService(
           run = await attempt(call, facts, intent, index, current, signer);
         } catch (e) {
           if (isPeraError(e) && e.code === "signer_removed") return signerRemoved(call, e);
+          // Refused before this step signed anything (plan 5.4, 5.5): the pay guard refused the payment's
+          // own 402 read, or a route built what pera refuses to sign. With nothing of the call run yet,
+          // the same deny as at the start; else the call fails with the rule, like a step the policy refused.
+          const refused = pipelineDeny(e);
+          if (refused) return call.state.outcomes.length === 0 ? deny(call, refused) : stepRefused(call, index, stepLabel(call.def, intent, index), refused);
           throw e;
         }
-        if ("refused" in run) return stepRefused(call, index, run.built, run.refused);
+        if ("refused" in run) return stepRefused(call, index, run.built.label, run.refused);
         const badSequence = run.outcome.status === "failed" && run.outcome.badSequence === true;
         if (badSequence && retries < MAX_BAD_SEQUENCE_RETRIES) {
           ctx.log.info({ operationId: call.op.id, step: index, code: run.outcome.error?.code ?? null }, "stale build: rebuilding the step");

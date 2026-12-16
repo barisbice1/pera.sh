@@ -328,6 +328,7 @@ function stallingGateway(chain: FakeChain, opts: { forward: boolean }): StellarG
       return new Promise(() => {});
     },
     lookup: (h) => chain.lookup(h),
+    findAuthorizedTransfer: (q) => chain.findAuthorizedTransfer(q),
     contractSpec: (c) => chain.contractSpec(c),
     strictSendPaths: (q) => chain.strictSendPaths(q),
     submitted,
@@ -617,18 +618,23 @@ describe("ask: prepare compares the fresh build with the card", () => {
     }
   });
 
-  it("fails the call (not a deny) when the guard refuses the 402 read the payment itself makes at prepare: nothing is signed", async () => {
+  it.each([
+    ["answers its own 402 read with a redirect", "redirect", 3],
+    ["moves to a private address before its own 402 read", "private", 2],
+  ] as const)("denies the card (pay_url_blocked) when the host %s at prepare, before anything is signed", async (_name, turn, reads) => {
     const sent: string[] = [];
+    let address = TEST_PUBLIC_IP;
     const payTo = Keypair.random().publicKey();
     tc.chain.fund(payTo);
     const offer = { scheme: "exact", network: "stellar:testnet", asset: USDC.sac, amount: "100000", payTo, maxTimeoutSeconds: 300, extra: { areFeesSponsored: true } };
     const paymentRequired = (url: URL) => Buffer.from(JSON.stringify({ x402Version: 2, resource: { url: url.href }, accepts: [offer] })).toString("base64");
     const payFetch = tc.usePayFetch({
-      lookup: async () => [{ address: TEST_PUBLIC_IP, family: 4 }],
+      lookup: async () => [{ address, family: 4 }],
       transport: async (url) => {
         sent.push(url.href);
-        // The card's read and prepare's read get the 402; the payment's own read, right after them, a redirect.
-        if (sent.length >= 3) return new Response(null, { status: 302, headers: { location: "http://10.0.0.8/" } });
+        // The card's read and prepare's read get the 402; the payment's own read, right after them, does not.
+        if (turn === "redirect" && sent.length >= 3) return new Response(null, { status: 302, headers: { location: "http://10.0.0.8/" } });
+        if (turn === "private" && sent.length >= 2) address = "10.0.0.8";
         return new Response(JSON.stringify({ error: "payment required" }), { status: 402, headers: { "content-type": "application/json", "PAYMENT-REQUIRED": paymentRequired(url) } });
       },
     });
@@ -637,14 +643,17 @@ describe("ask: prepare compares the fresh build with the card", () => {
       const owner = await tc.createOwner({ usdc: "1000000000" });
       const { caller } = await tc.createAgent(owner.userId);
       const r = await openCard(h, caller, { reason: "weather for the trip", url: "https://demo.pera.test/weather" }, "pay");
-      const rawSigns = tc.privy.rawSignCount;
-      const failed = await h.approvals.prepare(owner.userId, r.approval_id);
-      expect(sent).toHaveLength(3);
-      expect(failed.approval).toMatchObject({ status: "failed", signingRequests: [], result: { status: "failed", error: { code: "pay_url_blocked" }, tx_hashes: [] } });
-      expect(await operationOf(owner.userId, r.operation_id)).toMatchObject({ status: "failed", verdict: "ask" });
-      // Reserved at prepare, released when nothing was sent.
+      const denied = await h.approvals.prepare(owner.userId, r.approval_id);
+      expect(sent).toHaveLength(reads);
+      expect(denied).toMatchObject({ refreshed: true, approval: { status: "denied", signingRequests: [], result: { status: "denied", rule: "pay_url_blocked" } } });
+      const op = await operationOf(owner.userId, r.operation_id);
+      expect(op).toMatchObject({ status: "denied", verdict: "deny", rule: "pay_url_blocked" });
+      expect((op.result as { reason: string }).reason.startsWith(`${RULES.pay_url_blocked.text} `)).toBe(true);
+      expect(await approvalOf(owner.userId, r.approval_id)).toMatchObject({ status: "denied", signing: null });
+      expect(h.events.ofType("approval.resolved", owner.userId).map((e) => e.payload)).toEqual([{ approvalId: r.approval_id, operationId: r.operation_id, tool: "pay", status: "denied" }]);
+      // Reserved at prepare, released with the deny; the owner was never asked to sign.
       expect(await spendOf(owner.userId, r.operation_id)).toEqual([{ asset: USDC.sac, amount: "100000", state: "released" }]);
-      expect(tc.privy.rawSignCount).toBe(rawSigns);
+      await expect(h.approvals.prepare(owner.userId, r.approval_id)).rejects.toMatchObject({ code: "approval_state" });
     } finally {
       await payFetch.close();
       tc.usePayFetch();
@@ -1632,7 +1641,7 @@ describe("ask: a step built after the previous one landed", () => {
     }
   });
 
-  it("a trustline, then a swap built to pay a stranger: preparing that step fails the call with swap_recipient_not_owner, the trustline stays", async () => {
+  it("a trustline, then a swap built to pay a stranger: the call fails at once with swap_recipient_not_owner, the trustline stays", async () => {
     const out = (amountIn: bigint): bigint => (amountIn * 23_752_475n) / ONE_XLM;
     const { owner, caller } = await newOwner();
     const address = owner.wallet.address;
@@ -1644,20 +1653,57 @@ describe("ask: a step built after the previous one landed", () => {
       const r = await openCard(h, caller, { reason: "rebalance", asset_in: "XLM", asset_out: "USDC", amount: "1" }, "swap");
       const prepared = await h.approvals.prepare(owner.userId, r.approval_id);
       expect(prepared.approval).toMatchObject({ status: "awaiting_signature", step: 0, card: { steps: ["trustline", "swap"] } });
-      // The trustline lands; the swap built right after it is refused, so the card waits at that step.
+      // The trustline lands; the swap built right after it is refused, which no approval can change.
       const after = await h.approvals.submitSignatures(owner.userId, r.approval_id, [owner.sign(prepared.approval.signingRequests[0]!.hashHex)]);
-      expect(after).toMatchObject({ status: "pending", step: 1, next: false, signingRequests: [] });
+      expect(after).toMatchObject({ status: "failed", next: false, signingRequests: [], result: { status: "failed", error: { code: "step_not_allowed" } } });
       expect(tc.chain.trustlineOf(address, "USDC")).toMatchObject({ balance: 0n });
-
-      const failed = await h.approvals.prepare(owner.userId, r.approval_id);
-      expect(failed.approval).toMatchObject({ status: "failed", signingRequests: [], result: { status: "failed", error: { code: "step_not_allowed" } } });
       const op = await operationOf(owner.userId, r.operation_id);
       expect(op).toMatchObject({ status: "failed", rule: "swap_recipient_not_owner" });
       const result = op.result as { error: { message: string }; tx_hashes: string[] };
-      expect(result.error.message.startsWith(`Step 2 is no longer allowed: ${RULES.swap_recipient_not_owner.text} `)).toBe(true);
+      expect(result.error.message.startsWith(`Step 2 (swap) is no longer allowed: ${RULES.swap_recipient_not_owner.text} pera refused the swap transaction: `)).toBe(true);
+      expect(result.error.message).toContain(STRANGER);
       expect(result.tx_hashes).toHaveLength(1);
+      expect(await approvalOf(owner.userId, r.approval_id)).toMatchObject({ status: "failed", signing: null });
       expect(h.events.ofType("approval.resolved", owner.userId).map((e) => e.payload["status"])).toEqual(["failed"]);
+      // The trustline's fee stays spent; nothing stays reserved, and the swap was never asked for.
       expect((await spendOf(owner.userId, r.operation_id)).filter((e) => e.state === "reserved")).toEqual([]);
+      await expect(h.approvals.prepare(owner.userId, r.approval_id)).rejects.toMatchObject({ code: "approval_state" });
+    } finally {
+      stopPool();
+      tc.useSoroswap({});
+    }
+  });
+
+  it("a trustline, then a swap whose build fails for another reason: the card waits at that step and preparing it again finishes the call", async () => {
+    const out = (amountIn: bigint): bigint => (amountIn * 23_752_475n) / ONE_XLM;
+    const { owner, caller } = await newOwner();
+    const address = owner.wallet.address;
+    let down = true;
+    tc.chain.setTokenBalance(USDC.sac, PAIR, 10n ** 15n);
+    tc.useSoroswap({
+      quote: (body) => quoteReply(body, out),
+      build: (body) => (!tc.chain.trustlineOf(address, "USDC") ? trustlineRequired(address) : down ? { status: 500, body: { message: "Internal Server Error" } } : buildReply(body)),
+    });
+    const stopPool = routerPool(out);
+    try {
+      const h = harness({ swap: swapTool });
+      const r = await openCard(h, caller, { reason: "rebalance", asset_in: "XLM", asset_out: "USDC", amount: "1" }, "swap");
+      const prepared = await h.approvals.prepare(owner.userId, r.approval_id);
+      const after = await h.approvals.submitSignatures(owner.userId, r.approval_id, [owner.sign(prepared.approval.signingRequests[0]!.hashHex)]);
+      expect(after).toMatchObject({ status: "pending", step: 1, next: false, signingRequests: [] });
+      expect(await operationOf(owner.userId, r.operation_id)).toMatchObject({ status: "pending_approval" });
+      expect(h.events.ofType("approval.resolved", owner.userId)).toEqual([]);
+
+      down = false;
+      // The swap was never built while the card waited, so the owner sees its effects on the card first.
+      const refreshed = await h.approvals.prepare(owner.userId, r.approval_id);
+      expect(refreshed).toMatchObject({ refreshed: true, approval: { status: "pending", step: 1 } });
+      expect(refreshed.approval.card.effects).toHaveLength(2);
+      const again = await h.approvals.prepare(owner.userId, r.approval_id);
+      expect(again).toMatchObject({ refreshed: false, approval: { status: "awaiting_signature", step: 1 } });
+      const done = await signAll(h, owner, again.approval);
+      expect(done).toMatchObject({ status: "succeeded", result: { status: "succeeded" } });
+      expect((done.result as { tx_hashes: string[] }).tx_hashes).toHaveLength(2);
     } finally {
       stopPool();
       tc.useSoroswap({});

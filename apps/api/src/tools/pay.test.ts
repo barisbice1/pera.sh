@@ -605,32 +605,67 @@ describe("pay execute: the payment", () => {
   it("returns unknown when the paid request gets no answer: the payment may have gone through", async () => {
     const w = await world({ maxTimeoutSeconds: 1, paidDelayMs: 3_000 });
     const { step } = await card(w);
-    const outcome = await step.execute(owner.signer());
+    const signer = owner.signer();
+    const outcome = await step.execute(signer);
+    const expiration = w.fake.config.latestLedger + 1;
     expect(outcome).toMatchObject({
       status: "unknown",
       chainTxs: [],
-      result: { settlement_tx: null, reason: "pay_timeout", valid_until_ledger: w.fake.config.latestLedger + 1 },
+      result: { settlement_tx: null, reason: "pay_timeout", valid_until_ledger: expiration, authorization: signedAuthorization(signer.requests[0], expiration) },
       error: { code: "payment_unknown" },
       unsubmitted: { kind: "x402", hash: null, validUntil: null },
     });
     expect(outcome.error?.message).toContain("may have gone through");
+    expect(outcome.error?.message).toContain("pera checks the chain");
     // The resource did receive the signed authorization.
     expect(w.fake.payments).toHaveLength(1);
   });
 
-  it("returns unknown, not failed, when the settlement is refused after the authorization left pera", async () => {
-    const w = await world({ rejectPayment: true });
+  it.each(["addressV2", "address"] as const)("returns unknown, not failed, when the settlement is refused after the authorization left pera (%s credentials)", async (credentials) => {
+    const w = await world({ rejectPayment: true, credentials });
     const { step } = await card(w);
-    const outcome = await step.execute(owner.signer());
+    const signer = owner.signer();
+    const outcome = await step.execute(signer);
+    const expiration = w.fake.config.latestLedger + 12;
     expect(outcome).toMatchObject({
       status: "unknown",
       chainTxs: [],
-      result: { http_status: 402, settlement_tx: null, explorer: null, body: { untrusted: true } },
+      // What identifies the payment on chain, as the owner's signer saw it: resolveUnknown looks the settlement up by it.
+      result: { http_status: 402, settlement_tx: null, explorer: null, body: { untrusted: true }, valid_until_ledger: expiration, authorization: signedAuthorization(signer.requests[0], expiration) },
       error: { code: "x402_settlement_unconfirmed" },
       unsubmitted: { kind: "x402", hash: null, validUntil: null },
     });
     expect(outcome.error?.message).toContain("settlement refused: rejected");
     expect(w.fake.stats.paid).toBe(1);
+  });
+
+  it("rethrows the guard's refusal of the payment's own 402 read (pay_url_blocked): nothing is signed, so the pipeline denies it", async () => {
+    const url = "https://demo.pera.test/weather";
+    const offer = { scheme: "exact", network: "stellar:testnet", asset: USDC.sac, amount: "100000", payTo: FAKE_PAY_TO, maxTimeoutSeconds: 60, extra: { areFeesSponsored: true } };
+    let reads = 0;
+    // The card's read gets the 402; the payment's own read, a redirect.
+    const calls = transport(() => (++reads >= 2 ? new Response(null, { status: 302, headers: { location: "http://10.0.0.8/" } }) : response402({ x402Version: 2, resource: { url }, accepts: [offer] })));
+    const tctx = toolContext();
+    const { intent } = await payTool.resolve(input(url), tctx);
+    const step = await payTool.build(intent, 0, [], tctx);
+    const signer = owner.signer();
+    expect(await rejection(step.execute(signer))).toMatchObject({ code: "pay_url_blocked", details: { stage: "response", reason: "redirect" } });
+    expect(signer.requests).toHaveLength(0);
+    expect(calls).toHaveLength(2);
+  });
+
+  it("returns unknown when the paid request is answered with a redirect: the authorization already left pera", async () => {
+    const w = await world({ paidRedirect: true });
+    const { step } = await card(w);
+    const signer = owner.signer();
+    const outcome = await step.execute(signer);
+    expect(outcome).toMatchObject({
+      status: "unknown",
+      result: { settlement_tx: null, authorization: signedAuthorization(signer.requests[0], w.fake.config.latestLedger + 12) },
+      error: { code: "payment_unknown" },
+      unsubmitted: { kind: "x402", hash: null, validUntil: null },
+    });
+    expect(w.fake.payments).toHaveLength(1);
   });
 
   it("fails with x402_not_402 when the resource stops asking for payment; nothing is signed", async () => {
@@ -675,6 +710,18 @@ describe("pay execute: the payment", () => {
     expect(w.fake.stats).toMatchObject({ unpaid: 1, paid: 0 });
   });
 });
+
+/** The authorization an unknown outcome should keep: the owner's transfer of the fake's offer, with the nonce of the preimage `req` carried. */
+function signedAuthorization(req: SigningRequest | undefined, expiration: number) {
+  if (req?.kind !== "auth_entry") throw new Error("expected an auth_entry request");
+  const preimage = xdr.HashIdPreimage.fromXdr(req.preimageXdr, "base64");
+  let body: xdr.HashIdPreimageSorobanAuthorization | xdr.HashIdPreimageSorobanAuthorizationWithAddress;
+  if (preimage.type === "envelopeTypeSorobanAuthorizationWithAddress") body = preimage.sorobanAuthorizationWithAddress;
+  else if (preimage.type === "envelopeTypeSorobanAuthorization") body = preimage.sorobanAuthorization;
+  else throw new Error(`unexpected preimage ${preimage.type}`);
+  expect(body.signatureExpirationLedger).toBe(expiration);
+  return { owner: owner.wallet.address, asset: USDC.sac, pay_to: FAKE_PAY_TO, amount: "100000", nonce: body.nonce.toString(), expiration_ledger: expiration };
+}
 
 function withArgs(inv: xdr.SorobanAuthorizedInvocation, change: (args: xdr.ScVal[]) => xdr.ScVal[]): xdr.SorobanAuthorizedInvocation {
   const call = (inv.function as xdr.SorobanAuthorizedFunctionContractFn).contractFn;

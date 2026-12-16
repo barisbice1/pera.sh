@@ -12,6 +12,7 @@ import type { PrivyGateway } from "@pera/privy";
 import {
   accountExists,
   fetchContractSpec,
+  findAuthorizedTransfer,
   friendbot,
   getAccountSequence,
   getBalances,
@@ -21,6 +22,8 @@ import {
   submitTransaction,
   trySimulate,
   waitForTx,
+  type AuthorizedTransferQuery,
+  type AuthorizedTransferResult,
   type Balances,
   type SubmitResult,
 } from "@pera/stellar";
@@ -61,6 +64,14 @@ export interface StellarGateway {
   submit(signedXdr: string): Promise<SubmitResult>;
   /** Looks a hash up once (reconciliation of unknown outcomes). "unknown" = not found yet. */
   lookup(hashHex: string): Promise<SubmitResult>;
+  /**
+   * The settlement of a signed x402 authorization (plan 5.4), which has no hash pera could look up:
+   * a SAC transfer event of `asset` from → to of `amount` in [startLedger, endLedger] whose
+   * transaction carries `from`'s auth entry with `nonce`. found, absent (the window closed without
+   * one), not_yet, or unavailable (the window is older than what RPC keeps, or RPC failed); RPC
+   * errors never throw.
+   */
+  findAuthorizedTransfer(query: AuthorizedTransferQuery): Promise<AuthorizedTransferResult>;
   /** The contract's interface, from its Wasm (or the built-in SAC spec). */
   contractSpec(contractId: string): Promise<contract.Spec>;
   /** Horizon /paths/strict-send (swap B path, plan 5.4). */
@@ -79,6 +90,7 @@ export function createStellarGateway(): StellarGateway {
     simulate: (tx) => trySimulate(tx),
     submit: (signedXdr) => submitTransaction(signedXdr),
     lookup: (hashHex) => waitForTx(hashHex, { timeoutMs: 1, pollMs: 1 }),
+    findAuthorizedTransfer: (query) => findAuthorizedTransfer(query),
     contractSpec: (contractId) => fetchContractSpec(contractId),
     strictSendPaths: (query) => findStrictSendPaths({ ...query, horizonUrl: stellarEndpoints().horizonUrl }),
   };

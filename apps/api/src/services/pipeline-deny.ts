@@ -1,7 +1,9 @@
 /**
- * Errors from a tool's lookups or build that are refusals, not failures (plan 5.4): the guarded fetch
- * refusing a pay URL, and a swap route whose transaction fails pera's own checks. The pipeline records
- * them as a deny in both modes; any other error is no decision (null).
+ * Errors that are refusals, not failures (plan 5.4): the guarded fetch refusing a pay URL (at a
+ * lookup, or at the payment's own 402 read before anything is signed), and a swap route whose
+ * transaction fails pera's own checks. The pipeline records them as a deny in both modes, or as
+ * failed with step_not_allowed and the rule once an earlier step of the call landed (plan 5.5); any
+ * other error is no decision (null).
  */
 import { isPeraError } from "@pera/core";
 import { RULES, type DenyDecision } from "@pera/policy";

@@ -151,8 +151,11 @@ export interface ApprovalsService {
   /**
    * Unknown outcomes (plan 5.2): hash found on chain → settled/succeeded (through the tool's landed()
    * hook), or failed with the owner's fee settled and the rest released; not found → released/failed
-   * once maxTime is NOT_FOUND_GRACE_MS behind (RPC lag), waiting until then. Unsent artefacts that are
-   * no transaction stay spent (settled) past validUntil.
+   * once maxTime is NOT_FOUND_GRACE_MS behind (RPC lag), waiting until then. An x402 payment is looked
+   * up by its settlement (the owner's transfer carrying the signed nonce): found → succeeded and
+   * settled; none once its expiry ledger is NOT_FOUND_GRACE_LEDGERS behind → failed (x402_not_settled)
+   * and released. Other unsent artefacts that are no transaction (authorization entry, message) stay
+   * spent (settled) past validUntil.
    */
   resolveUnknown(): Promise<number>;
 }

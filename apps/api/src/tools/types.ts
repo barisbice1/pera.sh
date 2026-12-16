@@ -89,7 +89,8 @@ export interface StepOutcome {
   /**
    * A signed artefact left pera without pera submitting it (sign submit:false, sign auth_entry, an x402
    * payment whose settlement is not confirmed). Plan 5.2: its spend counts from signing; a tx is
-   * released once validUntil passes and its hash never landed, anything else stays counted.
+   * released once validUntil passes and its hash never landed; an x402 payment is settled or released
+   * by its settlement lookup (approvals.resolveUnknown); anything else stays counted.
    */
   unsubmitted?: { kind: "tx" | "auth_entry" | "message" | "x402"; hash: string | null; validUntil: string | null };
   /** Events the pipeline emits after it records this outcome (e.g. bridge.burned); tools never emit themselves. */

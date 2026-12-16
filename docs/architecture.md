@@ -112,7 +112,7 @@ An assistant's call to `sign`, `write`, `swap`, `bridge` or `pay` arrives at `PO
 3. `privy.rawSign`. This adds the gateway's own wallet preflight, an idempotency key `sha256(operationId:hash)`, and a request expiry of now + 30 s. A Privy signer rejection is treated like a missing signer.
 4. The signature is checked against the owner's G address.
 
-If `signer_removed` comes before any step landed, the operation is `denied`; after one landed, it is `failed`. A later step that the policy no longer allows fails with `step_not_allowed`. `tx_bad_seq` is retried at most twice.
+If `signer_removed` comes before any step landed, the operation is `denied`; after one landed, it is `failed`. A later step that the policy no longer allows, or whose build pera refuses (a swap route it will not sign), fails with `step_not_allowed` and the rule. The same refusal before anything of the call ran is a deny, as at the start: the pay guard refusing the payment's own 402 read (a redirect, a private address) is `denied` with `pay_url_blocked`. `tx_bad_seq` is retried at most twice.
 
 ### Ask, in the dashboard
 
@@ -151,14 +151,14 @@ Statuses are defined in `packages/db/src/repos/approvals.ts`.
 | pending | expired | The `approvals.expire` job, once `expires_at` has passed. |
 | preparing | awaiting_signature | A signing session starts. Its deadline is min(now + 10 min, card validity − 60 s). |
 | preparing | pending | One of:<br>- the rebuilt card moves more value or names a new recipient (new card, `approval.requested` again);<br>- a build, reservation or session error;<br>- idle for 2 min (`approvals.expire`);<br>- startup reconcile. |
-| preparing | denied | Re-evaluation denies, and no earlier step reached the chain. |
+| preparing | denied | Re-evaluation denies, and no earlier step reached the chain. Also the pay guard refusing the payment's own 402 read before anything is signed (`pay_url_blocked`). |
 | preparing | failed | Re-evaluation denies a later step after an earlier step landed (`step_not_allowed`). |
 | awaiting_signature | submitting | A signature that verifies over the parked hash. A step that needs no signature passes straight through. |
 | awaiting_signature | pending | One of:<br>- the signature deadline passed (`approvals.expire`);<br>- the in-memory session is gone (`stale_card` on submit);<br>- startup reconcile;<br>- the session failed while starting. |
 | awaiting_signature | rejected, expired | Reject, or `expires_at` passed. |
 | awaiting_signature | preparing, failed | Allowed by the table; no code path uses them. |
 | submitting | succeeded | Every step landed. For a bridge, the card is `succeeded` while the operation stays `submitted` until the mint. |
-| submitting | failed | A step failed, or the next step is denied (`step_not_allowed`). |
+| submitting | failed | A step failed, or the next step is denied or its build refused (`step_not_allowed`, with the rule). Other build errors of the next step send the card back to `pending`. |
 | submitting | unknown | The outcome cannot be known: no answer from the network, or an authorization or message signature reached the tool. |
 | submitting | awaiting_signature | The next step of a multi-step call (bridge: approve, then burn) asks for its signature. |
 | submitting | pending | One of:<br>- `tx_bad_seq`, so the step is rebuilt;<br>- the next step's quote is worse (new card);<br>- a step stopped before asking for a signature;<br>- reconcile found no recorded transaction;<br>- a reconciled step landed and the next step needs a fresh build. |
@@ -180,10 +180,10 @@ Statuses (`operations.status`): `received`, `pending_approval`, `running`, `subm
 | From | To |
 |---|---|
 | received | `denied` (either evaluation phase), `pending_approval` (ask), `running` (allow), `failed` (any error after the row exists) |
-| pending_approval | `succeeded`, `submitted` (bridge), `failed`, `unknown`, `denied` (re-evaluation at prepare), `rejected`, `expired`. It stays `pending_approval` while the owner works through the card. |
-| running | `succeeded`, `submitted` (bridge), `failed`, `unknown`, `denied` (`signer_removed` before any step landed) |
+| pending_approval | `succeeded`, `submitted` (bridge), `failed`, `unknown`, `denied` (re-evaluation at prepare, or the pay guard refusing the payment's own 402 read), `rejected`, `expired`. It stays `pending_approval` while the owner works through the card. |
+| running | `succeeded`, `submitted` (bridge), `failed`, `unknown`, `denied` (`signer_removed`, or a refusal such as `pay_url_blocked`, before anything of the call ran) |
 | submitted | `succeeded` when `bridge.notify` sees the mint. A failed mint leaves `submitted` and adds `mint: "failed"` to the result. |
-| unknown | `succeeded`, `submitted` or `failed` when `approvals.resolveUnknown` finds the transaction or rules it out. Without a transaction (authorization entry, message, x402 payment), it stays `unknown`. |
+| unknown | `succeeded`, `submitted` or `failed` when `approvals.resolveUnknown` finds the transaction or rules it out. An x402 payment has no transaction pera sent, so its settlement is searched for: the owner's transfer to the payee whose transaction carries the signed nonce, in the ledgers the authorization could land in. Found → `succeeded` with the settlement hash. None once the authorization's expiry ledger is 6 ledgers (30 s) behind → `failed` (`x402_not_settled`), spend released. It stays `unknown` while RPC cannot answer for that window (RPC down, or the window older than what RPC keeps), and when a restart or an unexpected error cut the paid request off after the signature, because the authorization was not kept then. An authorization entry or message stays `unknown`. |
 
 At startup, `received` and `running` rows become `unknown` if a signature was handed out, `failed` (`interrupted`) if nothing was signed, or the outcome of a chain lookup.
 
@@ -195,7 +195,7 @@ At startup, `received` and `running` rows become `unknown` if a signature was ha
 |---|---|
 | allow, or a card prepared on ask | `reserved`: the call's outflows, minus what the operation already holds |
 | step succeeded | `settled`. It becomes `unknown` instead when the signed artefact went back unsubmitted (`sign` with `submit: false`, authorization entry, message), with `valid_until` set to its expiry. |
-| outcome unknown | `unknown` until the transaction's `maxTime` |
+| outcome unknown | `unknown` until the transaction's `maxTime`. An x402 payment's spend has no `valid_until`: it stays `unknown` until the settlement lookup finds the payment (`settled`) or rules it out (`released`), else until it leaves the 24 h window. |
 | failed on chain | the fee `settled`, the rest `released` |
 | failed before the chain, rejected, expired, denied at prepare | `released` (a `tx_bad_seq` keeps the reservation for the retry) |
 | `unknown` past `valid_until` | Depends on the case:<br>- no transaction to look up: `settled`, since the artefact may have been used;<br>- transaction landed: `settled`;<br>- failed on chain: fee `settled`, rest `released`;<br>- not found after `maxTime` + 30 s: `released`. |
@@ -246,7 +246,7 @@ Expiry and other ends:
 | `grants.expire` | 30 s, and once at startup before `listen` | Ends grants that are due: `expired` at or past `expires_at`, or `abandoned` (above). Emits `grant.ended` for each. |
 | `approvals.reconcile` | startup only, after `grants.expire`, before `listen` | Settles cards and operations a crash left open (sections 3 and 4). |
 | `approvals.expire` | 15 s | Each pass does all of the following:<br>- cards past `expires_at` become `expired`: reservations released, the operation `expired`, `approval.resolved` emitted;<br>- cards past their signature deadline go back to `pending`;<br>- cards idle in `submitting` for 2 min are reconciled from the chain;<br>- cards idle in `preparing` for 2 min go back to `pending`. |
-| `approvals.resolveUnknown` | 30 s | For `unknown` operations that have a transaction, it looks the transaction up once:<br>- landed or failed: the outcome is recorded;<br>- not found once `maxTime` + 30 s has passed: `failed` (`not_on_chain`) and the spend released.<br>It also handles `unknown` spend past its `valid_until` (section 4). |
+| `approvals.resolveUnknown` | 30 s | For `unknown` operations that have a transaction, it looks the transaction up once:<br>- landed or failed: the outcome is recorded;<br>- not found once `maxTime` + 30 s has passed: `failed` (`not_on_chain`) and the spend released.<br>For an `unknown` x402 payment it searches for the settlement with RPC `getEvents` and `getTransaction` (section 4):<br>- found: `succeeded` with the settlement hash, spend settled;<br>- none once the expiry ledger is 6 ledgers behind: `failed` (`x402_not_settled`), spend released;<br>- RPC cannot answer for the window: it waits, logged once per operation.<br>It also handles `unknown` spend past its `valid_until` (section 4). |
 | `bridge.notify` | 5 s | Handles up to 50 bridge rows the relayer finished:<br>- records the mint in `chain_txs`;<br>- updates the operation's result;<br>- emits `bridge.minted` (`minted` or `failed`);<br>- sets `notified_at`. |
 
 ## 7. Relayer loop
