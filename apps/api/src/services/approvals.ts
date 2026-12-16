@@ -7,7 +7,8 @@
  * APPROVAL_TRANSITIONS (packages/db) exactly; every one wakes approval_status.
  *
  * Signing sessions live in this process only. After a restart reconcile() puts unfinished cards back
- * to pending, and looks submitted transactions up on chain.
+ * to pending, and decides a submitting card by the step's recorded outcome or its transaction on chain;
+ * expire() does the same for a card left submitting with no run of this process driving it.
  */
 import { PeraError, errorMessage, withKeyLock } from "@pera/core";
 import {
@@ -20,12 +21,14 @@ import {
   listChainTxs,
   listExpiredApprovals,
   listExpiredUnknownSpend,
+  listIdleApprovals,
   listInFlightApprovals,
   listOperationsByStatus,
   markSpendUnknown,
   recordChainTx,
   releaseExpiredUnknown,
   releaseSpend,
+  SIGNING_MARGIN_MS,
   settleSpend,
   signatureDeadline,
   transitionApproval,
@@ -36,6 +39,7 @@ import {
   type Operation,
 } from "@pera/db";
 import type { Decision, JsonValue, RequestFacts } from "@pera/policy";
+import type { SubmitResult } from "@pera/stellar";
 import { normaliseSignature, verifySignature } from "@pera/stellar/pure";
 import type { AppContext } from "../context";
 import type { AgentCaller, ApprovalCard, BuiltStep, SigningRequest, StepOutcome, StepSigner, ToolContext, ToolRegistry, ToolResult } from "../tools/types";
@@ -44,15 +48,18 @@ import { loadOwner } from "./loaders";
 import {
   STILL_RUNNING_MESSAGE,
   announceSucceeded,
+  chargedOwnerFee,
   closedResult,
   decidedResult,
   deniedResult,
   effectsValidUntilMs,
   emitSafe,
   evaluateAndReserve,
+  failedOnChain,
   failedResult,
   finishOperation,
   holdFor,
+  isDecidedStatus,
   isoOrNull,
   lookedUpOutcome,
   notifyOperation,
@@ -62,8 +69,10 @@ import {
   releaseReserved,
   runStep,
   saveState,
+  settleFeeAndRelease,
   stepEffects,
   toolContextFor,
+  unknownMessage,
   unknownResult,
   watchOperation,
   type ToolDef,
@@ -76,6 +85,16 @@ export const MAX_STATUS_WAIT_SECONDS = 50;
 
 /** Approvals a user may have between prepare and the end of submission: one (plan 5.3 sequence rule). */
 const IN_FLIGHT: readonly ApprovalStatus[] = ["preparing", "awaiting_signature", "submitting"];
+
+/** A card submitting (or preparing) longer than this without a change, and with no run of this process driving it, is reconciled by expire(). */
+export const STUCK_SUBMITTING_MS = 2 * 60_000;
+
+/**
+ * A transaction not found on chain counts as never landing only this long after its maxTime: RPC
+ * serves a ledger a few seconds after it closes, so "not found" right at maxTime is not final yet
+ * (about six ledgers).
+ */
+export const NOT_FOUND_GRACE_MS = 30_000;
 
 type ApprovalRef = Pick<Approval, "id" | "userId" | "operationId">;
 type CardApproval = Approval<ApprovalCard>;
@@ -111,6 +130,30 @@ const stateError = (status: string): PeraError =>
 export function createApprovalsService(ctx: AppContext, deps: { events: EventsService; tools: ToolRegistry }): ApprovalsService {
   const sessions = new Map<string, Session>();
   const nowDate = (): Date => new Date(ctx.clock.now());
+  /** Approvals a call or step of this process is driving now (prepare, submitSignatures, reconcile, a running step), with a count. */
+  const live = new Map<string, number>();
+
+  /** Marks the approval as driven here until the returned release is called (once). */
+  function hold(id: string): () => void {
+    live.set(id, (live.get(id) ?? 0) + 1);
+    let held = true;
+    return () => {
+      if (!held) return;
+      held = false;
+      const left = (live.get(id) ?? 1) - 1;
+      if (left > 0) live.set(id, left);
+      else live.delete(id);
+    };
+  }
+
+  async function driving<T>(id: string, fn: () => Promise<T>): Promise<T> {
+    const release = hold(id);
+    try {
+      return await fn();
+    } finally {
+      release();
+    }
+  }
 
   // ── Small helpers ───────────────────────────────────────────────────────
 
@@ -144,9 +187,17 @@ export function createApprovalsService(ctx: AppContext, deps: { events: EventsSe
     return op;
   }
 
-  /** CAS on the approval (APPROVAL_TRANSITIONS); wakes approval_status when it moved. */
-  async function transition(ref: ApprovalRef, from: readonly ApprovalStatus[], to: ApprovalStatus, patch?: ApprovalPatch<ApprovalCard>): Promise<CardApproval | null> {
-    const moved = await transitionApproval<ApprovalCard>(ctx.db, { id: ref.id, userId: ref.userId, from, to, ...(patch ? { patch } : {}), now: nowDate() });
+  /** CAS on the approval (APPROVAL_TRANSITIONS; with signingHash, only while that request is parked); wakes approval_status when it moved. */
+  async function transition(ref: ApprovalRef, from: readonly ApprovalStatus[], to: ApprovalStatus, patch?: ApprovalPatch<ApprovalCard>, signingHash?: string): Promise<CardApproval | null> {
+    const moved = await transitionApproval<ApprovalCard>(ctx.db, {
+      id: ref.id,
+      userId: ref.userId,
+      from,
+      to,
+      ...(patch ? { patch } : {}),
+      ...(signingHash === undefined ? {} : { signingHash }),
+      now: nowDate(),
+    });
     if (moved) notifyOperation(ref.operationId);
     return moved;
   }
@@ -179,10 +230,15 @@ export function createApprovalsService(ctx: AppContext, deps: { events: EventsSe
     };
   }
 
+  /** The operation's transactions whose outcome is not recorded yet (signed, maybe sent), oldest first. */
+  async function openChainTxs(op: { id: string; userId: string }): Promise<ChainTx[]> {
+    const txs = await listChainTxs(ctx.db, op.userId, op.id);
+    return txs.filter((t) => t.status === "pending" || t.status === "submitted" || t.status === "unknown");
+  }
+
   /** The latest transaction of the operation whose outcome is not recorded yet (signed, maybe sent). */
   async function openChainTx(op: Pick<Operation, "id" | "userId">): Promise<ChainTx | null> {
-    const txs = await listChainTxs(ctx.db, op.userId, op.id);
-    return txs.filter((t) => t.status === "pending" || t.status === "submitted" || t.status === "unknown").at(-1) ?? null;
+    return (await openChainTxs(op)).at(-1) ?? null;
   }
 
   // ── Terminal outcomes ───────────────────────────────────────────────────
@@ -196,25 +252,32 @@ export function createApprovalsService(ctx: AppContext, deps: { events: EventsSe
 
   async function unknownApproval(ref: ApprovalRef, op: Operation, state: OperationState): Promise<void> {
     await transition(ref, ["submitting"], "unknown", { signing: null, signatureDeadline: null });
-    await patchOperation(ctx, op, { status: "unknown", result: unknownResult(op, state.outcomes, ref.id) });
+    await patchOperation(ctx, op, { status: "unknown", result: unknownResult(op, state.outcomes, ref.id, unknownMessage(state.outcomes)) });
     await resolvedEvent(ref, op.tool, "unknown");
   }
 
+  /** Every step landed: the operation's result, then the card. An operation decided meanwhile keeps its result and the card follows it. */
   async function finishApproval(ref: ApprovalRef, op: Operation, def: ToolDef, state: OperationState): Promise<void> {
     const result = await finishOperation({ ctx, events: deps.events, op, def, state, tctx: await toolContextFor(ctx, op), mode: "ask", approvalId: ref.id, announce: false });
-    await transition(ref, ["submitting"], "succeeded", { signing: null, signatureDeadline: null });
-    await resolvedEvent(ref, op.tool, "succeeded");
-    await announceSucceeded(ctx, deps.events, op, result);
+    const to: ApprovalStatus = result.status === "succeeded" || result.status === "submitted" ? "succeeded" : result.status === "unknown" ? "unknown" : "failed";
+    const moved = await transition(ref, ["submitting"], to, { signing: null, signatureDeadline: null });
+    // Whoever moved the card announced it.
+    if (!moved) return;
+    await resolvedEvent(ref, op.tool, to);
+    if (to === "succeeded") await announceSucceeded(ctx, deps.events, op, result);
   }
 
   /**
-   * After step `step` ended with `outcome` (already recorded), from submitting: tx_bad_seq → pending
-   * (the owner prepares again); failed / unknown → decided; succeeded → the end, or "next" when another
-   * step follows (the caller builds it, or leaves it for the next prepare).
+   * After step `step` ended with `outcome` (already recorded), from submitting: tx_bad_seq or a duplicate
+   * envelope → pending at that step without its outcome (nothing was applied; the owner prepares again);
+   * failed / unknown → decided; succeeded → the end, or "next" when another step follows (the caller
+   * builds it, or leaves it for the next prepare).
    */
   async function concludeStep(ref: ApprovalRef, op: Operation, state: OperationState, step: number, outcome: StepOutcome): Promise<"next" | "stop"> {
     if (outcome.status === "failed" && outcome.badSequence) {
-      await backToPending(ref, ["submitting"]);
+      state.outcomes = state.outcomes.slice(0, step);
+      await saveState(ctx, op, state);
+      await backToPending(ref, ["submitting"], { step });
       return "stop";
     }
     if (outcome.status === "failed") {
@@ -307,9 +370,17 @@ export function createApprovalsService(ctx: AppContext, deps: { events: EventsSe
     closeSession(p.ref.id, new PeraError("approval_state", "Replaced by a new signing session."));
     const s: Session = { ref: p.ref, step: p.step, built: p.built, card: p.card, abort: p.abort, parked: null, delivered: 0, closed: false, queue: [], waiter: null };
     sessions.set(p.ref.id, s);
+    // A running step drives the approval: the recovery pass leaves it alone until the step ends.
+    const release = hold(p.ref.id);
     runStep({ ctx, events: deps.events, op: p.op, index: p.step, built: p.built, signer: askSigner(s), state: p.state }).then(
-      (outcome) => push(s, { kind: "done", outcome }),
-      (error: unknown) => push(s, { kind: "error", error }),
+      (outcome) => {
+        release();
+        push(s, { kind: "done", outcome });
+      },
+      (error: unknown) => {
+        release();
+        push(s, { kind: "error", error });
+      },
     );
     return s;
   }
@@ -348,7 +419,36 @@ export function createApprovalsService(ctx: AppContext, deps: { events: EventsSe
     });
   }
 
-  /** Builds and checks step `step` once the previous one landed, and starts its session; null when the approval went elsewhere. */
+  /** Whether the owner would have no time to sign `built`: its signing deadline (signatureDeadline) is not in the future. */
+  function noTimeToSign(built: BuiltStep): boolean {
+    if (built.staleAt === null) return false;
+    const now = nowDate();
+    return signatureDeadline(now, new Date(built.staleAt)).getTime() <= now.getTime();
+  }
+
+  /**
+   * Builds a step for the owner to sign (plan 5.5: min(10 min, artefact expiry − 60 s) to sign it). A
+   * build that would leave the owner no time is made once more; when that one leaves no time either,
+   * nothing is parked: signing_window_passed.
+   */
+  async function buildSignable<T extends { built: BuiltStep }>(step: number, build: () => Promise<T>): Promise<T> {
+    const first = await build();
+    if (!noTimeToSign(first.built)) return first;
+    const again = await build();
+    if (!noTimeToSign(again.built)) return again;
+    const { label, staleAt } = again.built;
+    throw new PeraError(
+      "signing_window_passed",
+      `Step ${step + 1} (${label}) leaves no time to sign: what it signs expires within ${SIGNING_MARGIN_MS / 1000} s, the time pera keeps to submit it. Prepare the card again, or reject it if this repeats.`,
+      { details: { step, staleAt: isoOrNull(staleAt) } },
+    );
+  }
+
+  /**
+   * Builds and checks step `step` once the previous one landed, and starts its session; null when the
+   * approval went elsewhere. A fresh quote below the floor the owner approved (plan 5.4) reopens the
+   * card at that step with the new floor: nothing is signed until the owner looks again.
+   */
   async function startNextStep(prev: Session, op: Operation, state: OperationState): Promise<Session | null> {
     const ref = prev.ref;
     const step = prev.step + 1;
@@ -361,7 +461,8 @@ export function createApprovalsService(ctx: AppContext, deps: { events: EventsSe
     let tctx: ToolContext;
     try {
       tctx = await toolContextFor(ctx, op, abort.signal);
-      built = await def.build(state.intent, step, state.outcomes.slice(0, step), tctx);
+      const ready = tctx;
+      ({ built } = await buildSignable(step, async () => ({ built: await def.build(state.intent, step, state.outcomes.slice(0, step), ready) })));
       decision = await checkAndReserve(op, tctx.owner.address, a.card.facts, state, step, built);
     } catch (e) {
       // The earlier steps are on chain; the owner can prepare this one again.
@@ -375,6 +476,11 @@ export function createApprovalsService(ctx: AppContext, deps: { events: EventsSe
       return null;
     }
     const card = cardFor(a, op, def, state.intent, a.card.facts, state, step, built, tctx.owner.address);
+    if (compareCards(a.card, card).worseQuote) {
+      const moved = await backToPending(ref, ["submitting"], { step, card });
+      if (moved) await emitSafe(ctx, deps.events, ref.userId, "approval.requested", { approvalId: ref.id, operationId: ref.operationId, tool: op.tool, title: card.title });
+      return null;
+    }
     return startSession({ ref, op, step, built, state, card, abort });
   }
 
@@ -400,7 +506,8 @@ export function createApprovalsService(ctx: AppContext, deps: { events: EventsSe
           // runStep turns a throw after a signature into an unknown outcome, so this is a failure to
           // record one: what the owner signed may be in use, and its spend stays counted.
           ctx.log.error({ approvalId: s.ref.id, step: s.step, err: errorMessage(ev.error) }, "step outcome could not be recorded after a signature");
-          const validUntil = isoOrNull(s.built.staleAt ?? effectsValidUntilMs(s.built.effects));
+          // Until the transaction can no longer land, never the end of the signing window.
+          const validUntil = isoOrNull(effectsValidUntilMs(s.built.effects));
           await markSpendUnknown(ctx.db, { userId: s.ref.userId, operationId: s.ref.operationId, validUntil, now: nowDate() });
           await unknownApproval(s.ref, op, state);
         }
@@ -416,7 +523,10 @@ export function createApprovalsService(ctx: AppContext, deps: { events: EventsSe
 
   // ── prepare ─────────────────────────────────────────────────────────────
 
-  /** pending → preparing under the user's lock: one approval in flight per user, an expired card is closed. */
+  /**
+   * pending → preparing under the user's lock: one approval in flight per user, an expired card is
+   * closed, and a card whose call is already decided is never built again.
+   */
   async function claim(userId: string, id: string): Promise<CardApproval> {
     return withKeyLock(`approvals:${userId}`, async () => {
       const a = await requireApproval(userId, id);
@@ -424,6 +534,10 @@ export function createApprovalsService(ctx: AppContext, deps: { events: EventsSe
       if (Date.parse(a.expiresAt) <= ctx.clock.now()) {
         await expireOne(a);
         throw stateError("expired");
+      }
+      const op = await requireOperation(a);
+      if (isDecidedStatus(op.status)) {
+        throw new PeraError("approval_state", `This call is already ${op.status}; its card cannot be signed again.`, { details: { status: a.status, operationStatus: op.status } });
       }
       const busy = (await listApprovals<ApprovalCard>(ctx.db, { userId, status: IN_FLIGHT })).filter((b) => b.id !== a.id);
       if (busy.length > 0) {
@@ -436,7 +550,7 @@ export function createApprovalsService(ctx: AppContext, deps: { events: EventsSe
   }
 
   async function closeDenied(a: CardApproval, op: Operation, state: OperationState, d: Decision, card: ApprovalCard): Promise<PrepareResult> {
-    if (state.outcomes.length > 0) {
+    if (state.outcomes.slice(0, a.step).some((o) => o.status === "succeeded")) {
       // An earlier step is on chain: the call cannot be denied as a whole any more.
       await failApproval(a, op, state, { code: "step_not_allowed", message: `Step ${a.step + 1} is no longer allowed: ${d.reason}` }, d.rule);
     } else {
@@ -463,15 +577,17 @@ export function createApprovalsService(ctx: AppContext, deps: { events: EventsSe
       def = toolFor(op.tool);
       state = readState(op);
       tctx = await toolContextFor(ctx, op, abort.signal);
-      if (step === 0) {
-        // A fresh 402 offer or quote: what the owner signs is built now, not when the card was opened.
-        ({ intent, facts } = await def.resolve(op.request, tctx));
-        built = await def.build(intent, 0, [], tctx);
-      } else {
-        intent = state.intent;
-        facts = a.card.facts;
-        built = await def.build(intent, step, state.outcomes.slice(0, step), tctx);
-      }
+      const known = { op, def, state, tctx };
+      ({ intent, facts, built } = await buildSignable(step, async () => {
+        if (step === 0) {
+          // A fresh 402 offer or quote: what the owner signs is built now, not when the card was opened.
+          const resolved = await known.def.resolve(known.op.request, known.tctx);
+          const fresh: JsonValue = resolved.intent;
+          return { intent: fresh, facts: resolved.facts, built: await known.def.build(fresh, 0, [], known.tctx) };
+        }
+        const stored = known.state.intent;
+        return { intent: stored, facts: a.card.facts, built: await known.def.build(stored, step, known.state.outcomes.slice(0, step), known.tctx) };
+      }));
     } catch (e) {
       await backToPending(a, ["preparing"]);
       throw e;
@@ -511,6 +627,16 @@ export function createApprovalsService(ctx: AppContext, deps: { events: EventsSe
     return { approval: await view(await requireApproval(a.userId, a.id)), refreshed: false };
   }
 
+  /**
+   * The call of a card the owner rejected or the clock expired, while it still waits for the owner
+   * (pending_approval). A call decided another way first (runTool failed after the card opened) keeps
+   * its result.
+   */
+  async function closeOperation(op: Operation, status: "rejected" | "expired", approvalId: string): Promise<void> {
+    const moved = await patchOperation(ctx, op, { status, result: closedResult(op, status, approvalId) }, ["pending_approval"]);
+    if (!moved) ctx.log.warn({ operationId: op.id, approvalId, status: op.status }, `card ${status}, but its call was already decided; the call keeps its result`);
+  }
+
   // ── expiry ──────────────────────────────────────────────────────────────
 
   async function expireOne(a: CardApproval): Promise<boolean> {
@@ -519,7 +645,7 @@ export function createApprovalsService(ctx: AppContext, deps: { events: EventsSe
     closeSession(a.id, new PeraError("approval_expired", "The approval expired before the owner signed."));
     await releaseReserved(ctx, { id: a.operationId, userId: a.userId });
     const op = await getOperation(ctx.db, a.userId, a.operationId);
-    if (op) await patchOperation(ctx, op, { status: "expired", result: closedResult(op, "expired", a.id) });
+    if (op) await closeOperation(op, "expired", a.id);
     await resolvedEvent(a, op?.tool ?? a.card.tool, "expired");
     return true;
   }
@@ -533,34 +659,97 @@ export function createApprovalsService(ctx: AppContext, deps: { events: EventsSe
     return effects;
   }
 
-  /** A card a previous process left in submitting: the step's transaction decides. */
+  /** The signing requests delivered for the step in flight (kept on the approval while it submits). */
+  const deliveredRequests = (a: CardApproval): SigningRequest[] => (Array.isArray(a.signing) ? (a.signing as SigningRequest[]) : []);
+
+  /** The step's delivered transaction once chain_txs holds its outcome (which may not have reached the operation). */
+  async function decidedChainTx(op: Operation, a: CardApproval): Promise<ChainTx | null> {
+    const hashes = new Set(deliveredRequests(a).flatMap((r) => (r.kind === "tx" ? [r.hashHex.toLowerCase()] : [])));
+    if (hashes.size === 0) return null;
+    const txs = await listChainTxs(ctx.db, op.userId, op.id);
+    return txs.filter((t) => hashes.has(t.hash) && (t.status === "succeeded" || t.status === "failed")).at(-1) ?? null;
+  }
+
+  /**
+   * The step's outcome from its transaction on chain. When the lookup finds nothing, a landing chain_txs
+   * recorded stands; a recorded failure that is not on the ledger was refused at submission, nothing
+   * applied: null.
+   */
+  async function chainOutcome(op: Operation, state: OperationState, index: number, tx: ChainTx): Promise<StepOutcome | null> {
+    const looked = await ctx.stellar.lookup(tx.hash);
+    if (looked.status === "unknown" && tx.status === "failed") return null;
+    const known: SubmitResult = looked.status === "unknown" && tx.status === "succeeded" ? { status: "success", hash: tx.hash } : looked;
+    return lookedUpOutcome(ctx, { op, def: toolOrNull(op.tool), state, index, tx }, known);
+  }
+
+  /** concludeStep for a reconciled step; a later step needs a fresh build, so the card waits for the owner again. */
+  async function concludeReconciled(a: CardApproval, op: Operation, state: OperationState, step: number, outcome: StepOutcome): Promise<void> {
+    if ((await concludeStep(a, op, state, step, outcome)) !== "next") return;
+    const moved = await backToPending(a, ["submitting"], { step: step + 1 });
+    if (moved) await emitSafe(ctx, deps.events, a.userId, "approval.requested", { approvalId: a.id, operationId: a.operationId, tool: op.tool, title: a.card.title });
+  }
+
+  /**
+   * A card left in submitting with no run of this process driving it (a restart, or a call that stopped
+   * halfway). The step's recorded outcome decides first (it may have landed, even finished the call),
+   * then its transaction on chain; with neither, what was delivered: transactions only → none sent,
+   * pending again; an authorization or message → unknown.
+   */
   async function reconcileSubmitting(a: CardApproval): Promise<void> {
     const op = await requireOperation(a);
     const state = readState(op);
-    const tx = await openChainTx(op);
-    if (!tx) {
-      const delivered = Array.isArray(a.signing) ? (a.signing as SigningRequest[]) : [];
-      if (delivered.length > 0 && delivered.every((r) => r.kind === "tx")) {
-        // The runner records a transaction before the tool sees its signature: none recorded, none sent.
-        await backToPending(a, ["submitting"]);
-        return;
-      }
-      // An authorization or message signature reached the tool; whether it was used cannot be known.
-      const validUntil = isoOrNull(effectsValidUntilMs(effectsOfStep(a, state, a.step)));
-      await markSpendUnknown(ctx.db, { userId: a.userId, operationId: op.id, validUntil, now: nowDate() });
-      await unknownApproval(a, op, state);
+    // A step after a.step that ran without a signature leaves its outcome too: the last one decides.
+    const last = state.outcomes.length - 1;
+    const recorded = last >= a.step ? state.outcomes[last] : undefined;
+    if (recorded) {
+      await concludeReconciled(a, op, state, last, recorded);
       return;
     }
-    const outcome = await lookedUpOutcome(ctx, { op, def: toolOrNull(op.tool), state, index: a.step, tx }, await ctx.stellar.lookup(tx.hash));
-    const step = { label: tx.kind, effects: effectsOfStep(a, state, a.step), staleAt: null };
-    await recordStepOutcome({ ctx, events: deps.events, op, index: a.step, step, state }, outcome);
-    // A later step needs a fresh build: the owner prepares it.
-    if ((await concludeStep(a, op, state, a.step, outcome)) === "next") await backToPending(a, ["submitting"], { step: a.step + 1 });
+    const tx = (await openChainTx(op)) ?? (await decidedChainTx(op, a));
+    const outcome = tx ? await chainOutcome(op, state, a.step, tx) : null;
+    if (tx && outcome) {
+      const step = { label: tx.kind, effects: effectsOfStep(a, state, a.step) };
+      await recordStepOutcome({ ctx, events: deps.events, op, index: a.step, step, state }, outcome);
+      await concludeReconciled(a, op, state, a.step, outcome);
+      return;
+    }
+    const delivered = deliveredRequests(a);
+    if (delivered.length > 0 && delivered.every((r) => r.kind === "tx")) {
+      // The runner records a transaction before the tool sees its signature: none recorded (or refused), none applied.
+      await backToPending(a, ["submitting"], { step: a.step });
+      return;
+    }
+    // An authorization or message signature reached the tool; whether it was used cannot be known.
+    const validUntil = isoOrNull(effectsValidUntilMs(effectsOfStep(a, state, a.step)));
+    await markSpendUnknown(ctx.db, { userId: a.userId, operationId: op.id, validUntil, now: nowDate() });
+    await unknownApproval(a, op, state);
   }
 
-  /** An auto call (or one not decided yet) that a restart interrupted. */
+  /**
+   * An auto call (or one not decided yet) that a restart interrupted. Its last recorded outcome decides
+   * first (unknown, failed, or every step landed), then the open transaction of the step after it.
+   */
   async function reconcileRunning(op: Operation): Promise<void> {
     const state = readState(op);
+    const from = [op.status];
+    const recorded = state.outcomes.at(-1);
+    if (recorded?.status === "unknown") {
+      await patchOperation(ctx, op, { status: "unknown", result: unknownResult(op, state.outcomes) }, from);
+      return;
+    }
+    if (recorded?.status === "failed" && !recorded.badSequence) {
+      await releaseReserved(ctx, op);
+      const error = recorded.error ?? { code: "step_failed", message: `Step ${state.outcomes.length} failed.` };
+      await patchOperation(ctx, op, { status: "failed", result: failedResult(op, error, state.outcomes) }, from);
+      return;
+    }
+    // tx_bad_seq: nothing was applied, so that step did not run.
+    if (recorded?.status === "failed") state.outcomes = state.outcomes.slice(0, -1);
+    const known = toolOrNull(op.tool);
+    if (recorded?.status === "succeeded" && known && state.outcomes.length >= stepCount(known, state)) {
+      await finishOperation({ ctx, events: deps.events, op, def: known, state, tctx: await toolContextFor(ctx, op), mode: "auto" });
+      return;
+    }
     const index = state.outcomes.length;
     const tx = await openChainTx(op);
     if (!tx && state.signedArtefact?.index === index) {
@@ -568,23 +757,23 @@ export function createApprovalsService(ctx: AppContext, deps: { events: EventsSe
       const validUntil = isoOrNull(effectsValidUntilMs(state.steps[index]));
       await markSpendUnknown(ctx.db, { userId: op.userId, operationId: op.id, validUntil, now: nowDate() });
       const message = "pera restarted after this step signed an authorization; it may have been used. Do not retry: check approval_status later.";
-      await patchOperation(ctx, op, { status: "unknown", result: unknownResult(op, state.outcomes, null, message) });
+      await patchOperation(ctx, op, { status: "unknown", result: unknownResult(op, state.outcomes, null, message) }, from);
       return;
     }
     if (!tx) {
       await releaseReserved(ctx, op);
-      const error = { code: "interrupted", message: "pera restarted before this step signed anything; nothing was sent for it." };
-      await patchOperation(ctx, op, { status: "failed", result: failedResult(op, error, state.outcomes) }, [op.status]);
+      const message = index > 0 ? `pera restarted after step ${index} landed; the steps after it did not run.` : "pera restarted before this step signed anything; nothing was sent for it.";
+      await patchOperation(ctx, op, { status: "failed", result: failedResult(op, { code: "interrupted", message }, state.outcomes) }, from);
       return;
     }
     const outcome = await lookedUpOutcome(ctx, { op, def: toolOrNull(op.tool), state, index, tx }, await ctx.stellar.lookup(tx.hash));
-    await recordStepOutcome({ ctx, events: deps.events, op, index, step: { label: tx.kind, effects: effectsOfStep(null, state, index), staleAt: null }, state }, outcome);
+    await recordStepOutcome({ ctx, events: deps.events, op, index, step: { label: tx.kind, effects: effectsOfStep(null, state, index) }, state }, outcome);
     if (outcome.status === "unknown") {
-      await patchOperation(ctx, op, { status: "unknown", result: unknownResult(op, state.outcomes) });
+      await patchOperation(ctx, op, { status: "unknown", result: unknownResult(op, state.outcomes) }, from);
       return;
     }
     if (outcome.status === "failed") {
-      await patchOperation(ctx, op, { status: "failed", result: failedResult(op, outcome.error ?? { code: "step_failed", message: "The step failed." }, state.outcomes) });
+      await patchOperation(ctx, op, { status: "failed", result: failedResult(op, outcome.error ?? { code: "step_failed", message: "The step failed." }, state.outcomes) }, from);
       return;
     }
     const def = toolFor(op.tool);
@@ -594,12 +783,17 @@ export function createApprovalsService(ctx: AppContext, deps: { events: EventsSe
     }
     await releaseReserved(ctx, op);
     const error = { code: "interrupted", message: `pera restarted after step ${index + 1} landed; the steps after it did not run.` };
-    await patchOperation(ctx, op, { status: "failed", result: failedResult(op, error, state.outcomes) });
+    await patchOperation(ctx, op, { status: "failed", result: failedResult(op, error, state.outcomes) }, from);
   }
 
   // ── unknown outcomes ────────────────────────────────────────────────────
 
-  /** An operation whose outcome was unknown: its transaction is looked up once. */
+  /**
+   * An operation whose outcome was unknown: its transaction is looked up once. Found → the outcome is
+   * recorded (failed on chain: the owner's fee stays settled, the rest is released). Not found → it never
+   * landed once its maxTime is NOT_FOUND_GRACE_MS behind; before that, or with no maxTime, it waits
+   * (false), and so does an operation with no transaction to look up.
+   */
   async function resolveUnknownOperation(op: Operation): Promise<boolean> {
     const tx = await openChainTx(op);
     // An authorization entry, message or x402 payment: its fate stays unknown (plan 5.2).
@@ -618,7 +812,9 @@ export function createApprovalsService(ctx: AppContext, deps: { events: EventsSe
       await saveState(ctx, op, state);
       for (const e of outcome.events ?? []) await emitSafe(ctx, deps.events, op.userId, e.type, e.payload);
       if (outcome.status === "failed") {
-        await releaseSpend(ctx.db, { ...selector, from: ["unknown", "reserved"] });
+        const effects = state.steps[index];
+        if (failedOnChain(outcome) && effects) await settleFeeAndRelease(ctx, op, chargedOwnerFee(effects), ["unknown", "reserved"], now);
+        else await releaseSpend(ctx.db, { ...selector, from: ["unknown", "reserved"] });
         await patchOperation(ctx, op, { status: "failed", result: failedResult(op, outcome.error ?? { code: "tx_failed", message: "The transaction failed." }, state.outcomes, approvalId) }, ["unknown"]);
         return true;
       }
@@ -645,9 +841,9 @@ export function createApprovalsService(ctx: AppContext, deps: { events: EventsSe
       }
       return true;
     }
-    // Not found: once the transaction can no longer land, it never will.
+    // Not found: once the transaction can no longer land (and RPC has caught up with that ledger), it never will.
     const until = effectsValidUntilMs(state.steps[index]);
-    if (until === null || until > now.getTime()) return false;
+    if (until === null || until + NOT_FOUND_GRACE_MS > now.getTime()) return false;
     await releaseExpiredUnknown(ctx.db, selector);
     await recordChainTx(ctx.db, { userId: op.userId, operationId: op.id, network: tx.network, hash: tx.hash, kind: tx.kind, status: "failed", now });
     const error = { code: "not_on_chain", message: "The transaction did not reach the network before it expired; nothing was spent." };
@@ -655,23 +851,47 @@ export function createApprovalsService(ctx: AppContext, deps: { events: EventsSe
     return true;
   }
 
-  /** Spend still counted as unknown past its validUntil (artefacts pera signed and did not send). */
-  async function resolveExpiredSpend(ref: { userId: string; operationId: string }): Promise<boolean> {
+  /** The fee an applied transaction of the operation charged the owner, from the effects of the step that signed it (0 when unknown). */
+  function chargedFeeOf(state: OperationState, hash: string): bigint {
+    const h = hash.toLowerCase();
+    const index = state.outcomes.findIndex((o) => o.unsubmitted?.hash?.toLowerCase() === h || o.chainTxs.some((t) => t.hash.toLowerCase() === h));
+    const effects = index < 0 ? undefined : state.steps[index];
+    return effects ? chargedOwnerFee(effects) : 0n;
+  }
+
+  /**
+   * Spend still counted as unknown past its validUntil (`validUntil`: the latest, in ms), of an operation
+   * resolveUnknownOperation does not decide. Not a transaction (authorization entry, message, x402
+   * payment): it stays spent (plan 5.2). Transactions are looked up: one landed → settled; failed on chain
+   * → the owner's fee settled, the rest released; not found → never landed only once validUntil (its
+   * maxTime) is NOT_FOUND_GRACE_MS behind, waiting until then. An unknown operation with an open
+   * transaction belongs to resolveUnknownOperation, which may be waiting on it: left alone (false).
+   */
+  async function resolveExpiredSpend(ref: { userId: string; operationId: string; validUntil: number }): Promise<boolean> {
     const now = nowDate();
-    const selector = { ...ref, now };
-    const open = (await listChainTxs(ctx.db, ref.userId, ref.operationId)).filter((t) => t.status === "pending" || t.status === "submitted" || t.status === "unknown");
+    const selector = { userId: ref.userId, operationId: ref.operationId, now };
+    const open = await openChainTxs({ id: ref.operationId, userId: ref.userId });
     if (open.length === 0) {
-      // Not a transaction (authorization entry, message, x402 payment): it stays spent (plan 5.2).
       await settleSpend(ctx.db, { ...selector, from: ["unknown"] });
       return true;
     }
-    let landed = false;
-    for (const t of open) {
-      const looked = await ctx.stellar.lookup(t.hash);
-      landed ||= looked.status === "success";
-      await recordChainTx(ctx.db, { userId: ref.userId, operationId: ref.operationId, network: t.network, hash: t.hash, kind: t.kind, status: looked.status === "success" ? "succeeded" : "failed", now });
+    const op = await getOperation(ctx.db, ref.userId, ref.operationId);
+    if (op?.status === "unknown") return false;
+    const looked: { tx: ChainTx; result: SubmitResult }[] = [];
+    for (const tx of open) looked.push({ tx, result: await ctx.stellar.lookup(tx.hash) });
+    const landed = looked.some((l) => l.result.status === "success");
+    const final = ref.validUntil + NOT_FOUND_GRACE_MS <= now.getTime();
+    if (!landed && !final && looked.some((l) => l.result.status === "unknown")) return false;
+    for (const { tx, result } of looked) {
+      await recordChainTx(ctx.db, { userId: ref.userId, operationId: ref.operationId, network: tx.network, hash: tx.hash, kind: tx.kind, status: result.status === "success" ? "succeeded" : "failed", now });
     }
-    if (landed) await settleSpend(ctx.db, { ...selector, from: ["unknown"] });
+    if (landed) {
+      await settleSpend(ctx.db, { ...selector, from: ["unknown"] });
+      return true;
+    }
+    const state = op ? readState(op) : null;
+    const fee = looked.reduce((sum, l) => sum + (l.result.status === "failed" && l.result.rejected !== true && state ? chargedFeeOf(state, l.tx.hash) : 0n), 0n);
+    if (fee > 0n) await settleFeeAndRelease(ctx, { id: ref.operationId, userId: ref.userId }, fee, ["unknown"], now);
     else await releaseExpiredUnknown(ctx.db, selector);
     return true;
   }
@@ -682,8 +902,9 @@ export function createApprovalsService(ctx: AppContext, deps: { events: EventsSe
     if (a && (OPEN_APPROVAL_STATUSES as readonly string[]).includes(a.status)) {
       return { final: false, result: { status: "waiting", operation_id: op.id, tool: op.tool, approval_id: a.id, approval_status: a.status, expires_at: a.expiresAt } };
     }
-    if (a && (a.status === "rejected" || a.status === "expired")) return { final: true, result: closedResult(op, a.status, a.id) };
     const stored = decidedResult(op.result);
+    // The card closed by the owner or the clock speaks for the call, unless the call was decided another way first.
+    if (a && (a.status === "rejected" || a.status === "expired") && (!stored || stored.status === a.status)) return { final: true, result: closedResult(op, a.status, a.id) };
     // Bridge: burned, the mint is still coming; worth waiting for.
     if (stored && op.status === "submitted") return { final: false, result: stored };
     if (stored) return { final: true, result: stored };
@@ -702,42 +923,56 @@ export function createApprovalsService(ctx: AppContext, deps: { events: EventsSe
     },
 
     async prepare(userId, id) {
-      return prepareClaimed(await claim(userId, id));
+      return driving(id, async () => prepareClaimed(await claim(userId, id)));
     },
 
     async submitSignatures(userId, id, signatures) {
-      const a = await requireApproval(userId, id);
-      if (a.status !== "awaiting_signature") throw stateError(a.status);
-      const s = sessions.get(id);
-      const parked = s && !s.closed ? s.parked : null;
-      if (!s || !parked) {
-        // The session that would submit is gone (a restart): the card goes back to pending.
-        await backToPending(a, ["awaiting_signature"]);
-        throw new PeraError("stale_card", "This card's signing session is gone (pera restarted). Prepare it again.");
-      }
+      const seen = await requireApproval(userId, id);
+      if (seen.status !== "awaiting_signature") throw stateError(seen.status);
       if (!Array.isArray(signatures) || signatures.length !== 1) {
         throw new PeraError("invalid_signatures", "Send exactly one signature per signing request.", {
           details: { expected: 1, got: Array.isArray(signatures) ? signatures.length : 0 },
         });
       }
-      const owner = await loadOwner(ctx, userId);
       let signature: Uint8Array;
       try {
         signature = normaliseSignature(signatures[0] as string);
       } catch {
         throw new PeraError("bad_signature", "A signature must be 64 bytes, as base64 or hex.");
       }
-      if (!verifySignature(owner.address, parked.hashHex, signature)) {
-        throw new PeraError("bad_signature", "The signature does not verify for the owner's key over the requested hash.");
-      }
-      // Kept at submitting: reconcile reads what was delivered.
-      const moved = await transition(a, ["awaiting_signature"], "submitting", { signatureDeadline: null });
-      if (!moved) throw stateError((await getApproval(ctx.db, userId, id))?.status ?? a.status);
-      s.parked = null;
-      s.delivered += 1;
-      parked.resolve(signature);
-      const next = await advance(s, await nextEvent(s));
-      return { ...(await view(await requireApproval(userId, id))), next };
+      const seenHash = deliveredRequests(seen)[0]?.hashHex ?? null;
+      return driving(id, async () => {
+        // One delivery at a time per approval, against the approval and request as they are now: a
+        // repeated or late delivery finds the step moved on and never resolves the next request.
+        const s = await withKeyLock(`approvals:signatures:${id}`, async () => {
+          const owner = await loadOwner(ctx, userId);
+          const a = await requireApproval(userId, id);
+          if (a.status !== "awaiting_signature") throw stateError(a.status);
+          const current = sessions.get(id);
+          if (!current || current.closed) {
+            // The session that would submit is gone (a restart): the card goes back to pending.
+            await backToPending(a, ["awaiting_signature"]);
+            throw new PeraError("stale_card", "This card's signing session is gone (pera restarted). Prepare it again.");
+          }
+          const parked = current.parked;
+          if (!parked) throw stateError(a.status);
+          if (!verifySignature(owner.address, parked.hashHex, signature)) {
+            if (seenHash !== null && seenHash.toLowerCase() !== parked.hashHex.toLowerCase() && verifySignature(owner.address, seenHash, signature)) {
+              throw new PeraError("approval_state", "This signature is for a request the approval has moved past.", { details: { status: a.status } });
+            }
+            throw new PeraError("bad_signature", "The signature does not verify for the owner's key over the requested hash.");
+          }
+          // Kept at submitting: reconcile reads what was delivered.
+          const moved = await transition(a, ["awaiting_signature"], "submitting", { signatureDeadline: null }, parked.hashHex);
+          if (!moved) throw stateError((await getApproval(ctx.db, userId, id))?.status ?? a.status);
+          current.parked = null;
+          current.delivered += 1;
+          parked.resolve(signature);
+          return current;
+        });
+        const next = await advance(s, await nextEvent(s));
+        return { ...(await view(await requireApproval(userId, id))), next };
+      });
     },
 
     async reject(userId, id) {
@@ -747,7 +982,7 @@ export function createApprovalsService(ctx: AppContext, deps: { events: EventsSe
       closeSession(id, new PeraError("approval_rejected", "The owner rejected this approval."));
       await releaseReserved(ctx, { id: a.operationId, userId });
       const op = await getOperation(ctx.db, userId, a.operationId);
-      if (op) await patchOperation(ctx, op, { status: "rejected", result: closedResult(op, "rejected", id) });
+      if (op) await closeOperation(op, "rejected", id);
       await resolvedEvent(a, op?.tool ?? a.card.tool, "rejected");
       return view(moved);
     },
@@ -796,10 +1031,13 @@ export function createApprovalsService(ctx: AppContext, deps: { events: EventsSe
 
     async reconcile() {
       for (const a of await listInFlightApprovals<ApprovalCard>(ctx.db)) {
+        if (live.has(a.id)) continue;
         try {
-          closeSession(a.id, new PeraError("approval_state", "Reconciled after a restart."));
-          if (a.status === "submitting") await reconcileSubmitting(a);
-          else await backToPending(a, [a.status]);
+          await driving(a.id, async () => {
+            closeSession(a.id, new PeraError("approval_state", "Reconciled after a restart."));
+            if (a.status === "submitting") await reconcileSubmitting(a);
+            else await backToPending(a, [a.status]);
+          });
         } catch (e) {
           ctx.log.error({ approvalId: a.id, err: errorMessage(e) }, "could not reconcile an approval");
         }
@@ -834,6 +1072,37 @@ export function createApprovalsService(ctx: AppContext, deps: { events: EventsSe
           ctx.log.error({ approvalId: a.id, err: errorMessage(e) }, "could not reopen an approval past its signing window");
         }
       }
+      // A card left submitting by a call that stopped halfway, with no run of this process on it: as after a restart.
+      for (const a of await listIdleApprovals<ApprovalCard>(ctx.db, { status: "submitting", updatedBefore: new Date(now.getTime() - STUCK_SUBMITTING_MS) })) {
+        if (live.has(a.id)) continue;
+        try {
+          const reconciled = await driving(a.id, async () => {
+            const current = await getApproval<ApprovalCard>(ctx.db, a.userId, a.id);
+            if (current?.status !== "submitting" || current.updatedAt !== a.updatedAt) return false;
+            closeSession(a.id, new PeraError("approval_state", "Reconciled: no run was driving this approval."));
+            await reconcileSubmitting(current);
+            return true;
+          });
+          if (reconciled) changed++;
+        } catch (e) {
+          ctx.log.error({ approvalId: a.id, err: errorMessage(e) }, "could not reconcile an approval left submitting");
+        }
+      }
+      // A card left preparing (a prepare whose own way back to pending failed): pending again, as after a restart.
+      for (const a of await listIdleApprovals<ApprovalCard>(ctx.db, { status: "preparing", updatedBefore: new Date(now.getTime() - STUCK_SUBMITTING_MS) })) {
+        if (live.has(a.id)) continue;
+        try {
+          const reopened = await driving(a.id, async () => {
+            const current = await getApproval<ApprovalCard>(ctx.db, a.userId, a.id);
+            if (current?.status !== "preparing" || current.updatedAt !== a.updatedAt) return false;
+            closeSession(a.id, new PeraError("approval_state", "Reopened: no run was preparing this approval."));
+            return (await backToPending(current, ["preparing"])) !== null;
+          });
+          if (reopened) changed++;
+        } catch (e) {
+          ctx.log.error({ approvalId: a.id, err: errorMessage(e) }, "could not reopen an approval left preparing");
+        }
+      }
       return changed;
     },
 
@@ -850,9 +1119,12 @@ export function createApprovalsService(ctx: AppContext, deps: { events: EventsSe
           ctx.log.error({ operationId: op.id, err: errorMessage(e) }, "could not resolve an unknown operation");
         }
       }
-      const pending = new Map<string, { userId: string; operationId: string }>();
+      const pending = new Map<string, { userId: string; operationId: string; validUntil: number }>();
       for (const e of await listExpiredUnknownSpend(ctx.db, nowDate())) {
-        if (!handled.has(e.operationId)) pending.set(e.operationId, { userId: e.userId, operationId: e.operationId });
+        if (handled.has(e.operationId)) continue;
+        const until = e.validUntil === null ? 0 : Date.parse(e.validUntil);
+        const seen = pending.get(e.operationId);
+        if (!seen || until > seen.validUntil) pending.set(e.operationId, { userId: e.userId, operationId: e.operationId, validUntil: until });
       }
       for (const ref of pending.values()) {
         try {

@@ -164,12 +164,13 @@ export interface ApprovalPatch<C = JsonObject> {
 /**
  * Compare-and-set transition: moves the approval to `to` only if its current status is in `from`, applying
  * `patch` in the same UPDATE. Returns the updated row, or null when the approval is not this user's or its
- * status is no longer in `from` (someone else moved it first). Throws invalid_approval_transition when a
+ * status is no longer in `from` (someone else moved it first). With `signingHash`, also only while the
+ * parked signing request (signing[0]) has that hash. Throws invalid_approval_transition when a
  * from → to pair is not in APPROVAL_TRANSITIONS (a programming error, not a race).
  */
 export async function transitionApproval<C = JsonObject>(
   db: DbOrTx,
-  p: { id: string; userId: string; from: readonly ApprovalStatus[]; to: ApprovalStatus; patch?: ApprovalPatch<C>; now?: Date },
+  p: { id: string; userId: string; from: readonly ApprovalStatus[]; to: ApprovalStatus; patch?: ApprovalPatch<C>; signingHash?: string; now?: Date },
 ): Promise<Approval<C> | null> {
   const from = checkStatuses("approval_status", p.from, APPROVAL_STATUSES);
   const [to] = checkStatuses("approval_status", [p.to], APPROVAL_STATUSES);
@@ -194,9 +195,14 @@ export async function transitionApproval<C = JsonObject>(
   if (patch.expiresAt !== undefined) set("expires_at", timeParam(patch.expiresAt), "::timestamptz");
   if (patch.decidedAt !== undefined) set("decided_at", timeParamOrNull(patch.decidedAt), "::timestamptz");
   else if ((TERMINAL_APPROVAL_STATUSES as readonly string[]).includes(to!)) sets.push("decided_at = coalesce(decided_at, $5::timestamptz)");
+  let guard = "";
+  if (p.signingHash !== undefined) {
+    params.push(p.signingHash.toLowerCase());
+    guard = ` and lower(signing->0->>'hashHex') = $${params.length}`;
+  }
   return first(
     db,
-    `update approvals set ${sets.join(", ")} where id = $1 and user_id = $2 and status = any($4::text[]) returning *`,
+    `update approvals set ${sets.join(", ")} where id = $1 and user_id = $2 and status = any($4::text[])${guard} returning *`,
     params,
     (r) => toApproval<C>(r),
   );
@@ -247,6 +253,15 @@ export const listApprovalsPastSignatureDeadline = async <C = JsonObject>(db: DbO
     db,
     "select * from approvals where status = 'awaiting_signature' and signature_deadline <= $1 order by signature_deadline, id",
     [timeParam(now)],
+    (r) => toApproval<C>(r),
+  );
+
+/** Recovery pass (all users): approvals in `status` last updated before `updatedBefore`, oldest first (at most 1000). */
+export const listIdleApprovals = async <C = JsonObject>(db: DbOrTx, p: { status: ApprovalStatus; updatedBefore: Date; limit?: number }): Promise<Approval<C>[]> =>
+  all(
+    db,
+    "select * from approvals where status = $1 and updated_at < $2 order by updated_at, id limit $3",
+    [checkStatuses("approval_status", [p.status], APPROVAL_STATUSES)[0], timeParam(p.updatedBefore), pageSize(p.limit, 1000, 1000)],
     (r) => toApproval<C>(r),
   );
 

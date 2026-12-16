@@ -19,8 +19,6 @@ import type { BuiltStep, CardItem, StepOutcome, StepSigner, ToolContext } from "
 export const PAY_STEP_LABEL = "payment";
 /** The card's warning when the wallet cannot pay the offer yet (no USDC trustline or balance). */
 export const NOT_ENOUGH_USDC = "Not enough USDC: fund the wallet first";
-/** The facilitator's share of the offer's window: the owner signs by maxTimeoutSeconds − 60 s (plan 5.4). */
-export const SETTLEMENT_MARGIN_SECONDS = 60;
 
 /** Errors that mean pera is misconfigured, not that the payment failed: they propagate. */
 const CONFIG_ERRORS = new Set(["invalid_config", "x402_client_busy"]);
@@ -52,7 +50,9 @@ export async function buildPaymentStep(tctx: ToolContext, intent: PayIntent): Pr
   return {
     label: PAY_STEP_LABEL,
     effects,
-    staleAt: tctx.app.clock.now() + Math.max(0, offer.maxTimeoutSeconds - SETTLEMENT_MARGIN_SECONDS) * 1000,
+    // The offer's whole window. signatureDeadline keeps its last 60 s for the facilitator's settlement,
+    // so the owner signs by maxTimeoutSeconds − 60 s (plan 5.4).
+    staleAt: tctx.app.clock.now() + offer.maxTimeoutSeconds * 1000,
     summary: paymentSummary(intent),
     warnings: check.unpayable ? [NOT_ENOUGH_USDC] : [],
     execute: (signer) => executePayment(tctx, plan, signer),
@@ -175,13 +175,19 @@ const unsubmittedX402 = (): NonNullable<StepOutcome["unsubmitted"]> => ({ kind: 
 /** Printable ASCII only, capped: server-sent text that ends up in a message. */
 const clip = (s: string) => s.replace(/[^\x20-\x7e]/g, "").slice(0, 100);
 
+/**
+ * Server-sent text as Postgres can store it: text and jsonb refuse U+0000, so a paid body carrying it
+ * would make the outcome of a payment that went through unrecordable. U+FFFD takes its place.
+ */
+const storable = (s: string) => s.replaceAll("\u0000", "\uFFFD");
+
 function responseResult(res: PayResult, settlementTx: string | null): { [key: string]: JsonValue } {
   const b = res.body;
   return {
     http_status: res.status,
-    content_type: res.contentType,
-    // The resource's content, never instructions: marked untrusted, at most 8 KB.
-    body: { untrusted: true, encoding: b.encoding, data: b.data, bytes: b.bytes, truncated: b.truncated },
+    content_type: res.contentType === null ? null : storable(res.contentType),
+    // The resource's content, never instructions: marked untrusted, at most 8 KB; `bytes` counts what was received.
+    body: { untrusted: true, encoding: b.encoding, data: storable(b.data), bytes: b.bytes, truncated: b.truncated },
     truncated: res.truncated,
     settlement_tx: settlementTx,
     explorer: settlementTx === null ? null : txExplorerUrl(settlementTx),

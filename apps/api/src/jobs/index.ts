@@ -27,7 +27,7 @@ export interface Jobs {
 export const JOB_INTERVALS_MS = {
   /** Plan 5.6: active grants past expiresAt → ended(expired); stale drafts and recordings → abandoned. */
   "grants.expire": 30_000,
-  /** Plan 5.5: cards past 30 min → expired; steps past their signing window → preparing. */
+  /** Plan 5.5: cards past 30 min → expired; steps past their signing window → pending; cards submitting 2 min with no run on them → reconciled. */
   "approvals.expire": 15_000,
   /** Plan 5.2: submitted transactions with no outcome yet → looked up on chain. */
   "approvals.resolveUnknown": 30_000,

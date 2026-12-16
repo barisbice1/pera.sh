@@ -9,11 +9,13 @@ import { baseTxUrl, stellarTxUrl } from "@pera/core/explorer";
 import {
   COUNTED_SPEND_STATES,
   SPEND_WINDOW_MS,
+  getOperation,
   listSpendByOperation,
   markSpendUnknown,
   recordChainTx,
   releaseSpend,
   reserveSpend,
+  settlePartAndRelease,
   settleSpend,
   updateOperation,
   withSpendLock,
@@ -131,6 +133,18 @@ export function explorerOf(outcomes: readonly StepOutcome[]): string[] {
 export const UNKNOWN_MESSAGE = "The transaction may have gone through: do not retry. Check approval_status with this operation_id later.";
 export const STILL_RUNNING_MESSAGE = "Still running: do not retry. Check approval_status with this operation_id.";
 
+/**
+ * What an unknown result tells the assistant: the last step's own account when it gave one (what was
+ * signed and until when: an authorization, a payment, a step cut off; every such message already says
+ * not to retry), else UNKNOWN_MESSAGE, which is exactly the case of a transaction sent without an
+ * answer (tx_unknown).
+ */
+export function unknownMessage(outcomes: readonly StepOutcome[]): string {
+  const last = outcomes.at(-1);
+  const own = last?.status === "unknown" && last.error?.code !== "tx_unknown" ? last.error?.message?.trim() : undefined;
+  return own ? `${own} Check approval_status with this operation_id later.` : UNKNOWN_MESSAGE;
+}
+
 type OpRef = Pick<Operation, "id" | "tool">;
 const withApproval = (approvalId: string | null | undefined): { approval_id?: string } => (approvalId ? { approval_id: approvalId } : {});
 
@@ -170,6 +184,9 @@ export function pendingResult(ctx: AppContext, op: OpRef, approval: Pick<Approva
 }
 
 const DECIDED = new Set(["succeeded", "submitted", "failed", "unknown", "denied", "rejected", "expired"]);
+
+/** Whether an operation status is final for the call: nothing runs for it in pera any more (submitted: the mint goes on elsewhere). */
+export const isDecidedStatus = (status: string): boolean => DECIDED.has(status);
 
 /** The stored ToolResult of a decided operation, or null while there is none (operations.result). */
 export function decidedResult(value: unknown): ToolResult | null {
@@ -335,6 +352,39 @@ export async function releaseReserved(ctx: AppContext, op: { id: string; userId:
   await releaseSpend(db, { userId: op.userId, operationId: op.id, now: new Date(ctx.clock.now()) });
 }
 
+/**
+ * A failed outcome whose transaction the network applied (submitOutcome: result.rejected false):
+ * the fee was charged and the sequence used, nothing else moved (plan 5.2).
+ */
+export function failedOnChain(outcome: StepOutcome): boolean {
+  if (outcome.status !== "failed" || outcome.badSequence || outcome.chainTxs.length === 0) return false;
+  const r = outcome.result;
+  return typeof r === "object" && r !== null && !Array.isArray(r) && r["rejected"] === false;
+}
+
+/**
+ * The most an applied transaction charged the owner, in stroops: its declared fee (the bump's, for a
+ * fee bump) when the owner, its source, pays it; 0 when someone else pays the fee.
+ */
+export function chargedOwnerFee(effects: DecodedEffects): bigint {
+  if (effects.kind !== "transaction" || effects.declaredFee === null || effects.feeSource === null || effects.feeSource !== effects.source) return 0n;
+  return BigInt(effects.declaredFee);
+}
+
+/**
+ * Plan 5.2, 5.5: a transaction applied on chain that failed keeps the fee it charged the owner counted
+ * (`fee` stroops settled, split off the XLM reservation) and frees everything else the operation holds in `from`.
+ */
+export async function settleFeeAndRelease(
+  ctx: AppContext,
+  op: { id: string; userId: string },
+  fee: bigint,
+  from: readonly SpendState[],
+  now: Date = new Date(ctx.clock.now()),
+): Promise<void> {
+  await settlePartAndRelease(ctx.db, { userId: op.userId, operationId: op.id, asset: ctx.registry.xlmSac, amount: fee, from, now });
+}
+
 // ---------------------------------------------------------------------------
 // The step runner
 // ---------------------------------------------------------------------------
@@ -343,7 +393,6 @@ export async function releaseReserved(ctx: AppContext, op: { id: string; userId:
 export interface StepRecord {
   label: string;
   effects: DecodedEffects;
-  staleAt: number | null;
 }
 
 export interface StepRun {
@@ -487,12 +536,34 @@ export interface OutcomeRecord {
 }
 
 /**
+ * The spend of a step's outcome (plan 5.2, 5.5): succeeded → settled, or unknown until validUntil when
+ * the artefact left pera unsubmitted; unknown → unknown until the transaction's maxTime (null: it has
+ * none, or is no transaction, and stays counted); failed on chain → the owner's fee settled, the rest
+ * released; failed before the chain → released, except tx_bad_seq, where the reservation stays for the
+ * retry and the caller releases it when it gives up.
+ */
+async function moveStepSpend(ctx: AppContext, op: Pick<Operation, "id" | "userId">, step: StepRecord, outcome: StepOutcome, now: Date): Promise<void> {
+  const selector = { userId: op.userId, operationId: op.id, now };
+  if (outcome.status === "succeeded") {
+    if (outcome.unsubmitted) await markSpendUnknown(ctx.db, { ...selector, validUntil: outcome.unsubmitted.validUntil });
+    else await settleSpend(ctx.db, { ...selector, from: ["reserved"] });
+  } else if (outcome.status === "unknown") {
+    // Until the transaction can no longer land, never the end of the signing window (staleAt).
+    const validUntil = outcome.unsubmitted ? outcome.unsubmitted.validUntil : isoOrNull(effectsValidUntilMs(step.effects));
+    await markSpendUnknown(ctx.db, { ...selector, validUntil });
+  } else if (!outcome.badSequence) {
+    // tx_bad_seq: nothing was applied, but the caller retries (auto) or reopens the card (ask) and releases then.
+    if (failedOnChain(outcome)) await settleFeeAndRelease(ctx, op, chargedOwnerFee(step.effects), ["reserved"], now);
+    else await releaseSpend(ctx.db, selector);
+  }
+}
+
+/**
  * Records a step's outcome: chain_txs follows outcome.chainTxs (an unsubmitted transaction is kept as
- * unknown so resolveUnknown can look it up), OperationState gets the step's effects and outcome at
- * `index` (later slots are dropped: they do not exist yet), and the spend moves: succeeded → settled,
- * or unknown until validUntil when the artefact left pera unsubmitted; unknown → unknown until the
- * step's expiry; failed → released, except tx_bad_seq, where the reservation stays for the retry and
- * the caller releases it when it gives up. Then outcome.events go out and approval_status wakes.
+ * unknown so resolveUnknown can look it up), the spend moves (moveStepSpend), then OperationState gets
+ * the step's effects and outcome at `index` (later slots are dropped: they do not exist yet), outcome.events
+ * go out and approval_status wakes. The spend moves before the state is written, so a state write that
+ * fails (and the caller's release of what is still reserved) never frees what reached the chain.
  */
 export async function recordStepOutcome(r: OutcomeRecord, outcome: StepOutcome): Promise<void> {
   const { ctx, op, step } = r;
@@ -503,23 +574,11 @@ export async function recordStepOutcome(r: OutcomeRecord, outcome: StepOutcome):
   if (outcome.unsubmitted?.kind === "tx" && outcome.unsubmitted.hash) {
     await recordChainTxSafe(ctx, { userId: op.userId, operationId: op.id, network: STELLAR_NETWORK, hash: outcome.unsubmitted.hash, kind: step.label, status: "unknown", now });
   }
+  await moveStepSpend(ctx, op, step, outcome, now);
   r.state.steps = [...r.state.steps.slice(0, r.index), step.effects];
   r.state.outcomes = [...r.state.outcomes.slice(0, r.index), outcome];
   delete r.state.signedArtefact;
   await saveState(ctx, op, r.state);
-
-  const selector = { userId: op.userId, operationId: op.id, now };
-  if (outcome.status === "succeeded") {
-    // Plan 5.2: a signed artefact pera did not send counts from signing; a tx until validUntil passes unseen.
-    if (outcome.unsubmitted) await markSpendUnknown(ctx.db, { ...selector, validUntil: outcome.unsubmitted.validUntil });
-    else await settleSpend(ctx.db, { ...selector, from: ["reserved"] });
-  } else if (outcome.status === "unknown") {
-    const validUntil = outcome.unsubmitted ? outcome.unsubmitted.validUntil : isoOrNull(step.staleAt ?? effectsValidUntilMs(step.effects));
-    await markSpendUnknown(ctx.db, { ...selector, validUntil });
-  } else if (!outcome.badSequence) {
-    // tx_bad_seq: nothing was applied, but the caller retries (auto) or reopens the card (ask) and releases then.
-    await releaseSpend(ctx.db, selector);
-  }
   for (const e of outcome.events ?? []) await emitSafe(ctx, r.events, op.userId, e.type, e.payload);
   notifyOperation(op.id);
 }
@@ -539,16 +598,20 @@ export interface FinishInput {
   approvalId?: string | null;
   /** Spend states that become settled (default reserved; resolveUnknown adds unknown). */
   settleFrom?: readonly SpendState[];
-  /** Only while the operation is in one of these statuses. */
+  /** Only while the operation is in one of these statuses (default pending_approval or running). */
   from?: readonly OperationStatus[];
   /** false: the caller emits "operation.succeeded" itself (after approval.resolved). Default true. */
   announce?: boolean;
 }
 
+/** Where a finish starts from: ask (pending_approval) or auto (running). */
+const FINISHABLE: readonly OperationStatus[] = ["pending_approval", "running"];
+
 /**
  * def.finish → the operation's final result (succeeded, or submitted when work goes on elsewhere),
  * the rest of the reservation settled, "operation.succeeded" emitted. A finish() that throws is a
  * tool bug, but every step is already on chain: the call still succeeds, with the raw step results.
+ * An operation decided meanwhile keeps its stored result, which is returned and not announced again.
  */
 export async function finishOperation(p: FinishInput): Promise<ToolResult> {
   const { ctx, op, state } = p;
@@ -572,7 +635,11 @@ export async function finishOperation(p: FinishInput): Promise<ToolResult> {
   };
   const now = new Date(ctx.clock.now());
   await settleSpend(ctx.db, { userId: op.userId, operationId: op.id, from: p.settleFrom ?? ["reserved"], now });
-  await patchOperation(ctx, op, { status, result }, p.from);
+  const updated = await patchOperation(ctx, op, { status, result }, p.from ?? FINISHABLE);
+  if (!updated) {
+    const current = await getOperation(ctx.db, op.userId, op.id);
+    return decidedResult(current?.result) ?? result;
+  }
   if (p.announce !== false) await announceSucceeded(ctx, p.events, op, result);
   return result;
 }

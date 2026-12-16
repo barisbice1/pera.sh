@@ -1,5 +1,6 @@
 import { createHash } from "node:crypto";
 import { PeraError, USDC, XLM_SAC, isPeraError } from "@pera/core";
+import { signatureDeadline } from "@pera/db";
 import { TEST_DB_TIMEOUT_MS } from "@pera/db/testing";
 import { evaluate, type Decision, type Policy, type RequestDecision, type RequestFacts } from "@pera/policy";
 import type { Resolver } from "@pera/x402";
@@ -344,7 +345,8 @@ describe("pay build: the card", () => {
 
     expect(step.label).toBe("payment");
     expect(step.warnings).toEqual([]);
-    expect(step.staleAt).toBe(tc.clock.now() + 240_000);
+    // The offer's whole window; signatureDeadline keeps its last 60 s for the settlement.
+    expect(step.staleAt).toBe(tc.clock.now() + 300_000);
     expect(step.effects).toMatchObject({
       kind: "auth_entry",
       network: "stellar:testnet",
@@ -378,6 +380,14 @@ describe("pay build: the card", () => {
     expect(call?.args.map((a) => (a.type === "scvAddress" ? Address.fromScAddress(a.address).toString() : a.type))).toEqual([o, FAKE_PAY_TO, "scvI128"]);
     // Nothing was signed while building.
     expect(w.fake.stats.paid).toBe(0);
+  });
+
+  it("gives the owner maxTimeoutSeconds − 60 s to sign: staleAt is the offer's window, the signing margin comes off once", async () => {
+    const w = await world({ maxTimeoutSeconds: 120 });
+    const { step } = await card(w);
+    const now = tc.clock.now();
+    expect(step.staleAt).toBe(now + 120_000);
+    expect(signatureDeadline(new Date(now), new Date(step.staleAt!)).getTime()).toBe(now + 60_000);
   });
 
   it("decodes the expected authorization back to exactly the offer's transfer", () => {
@@ -496,6 +506,20 @@ describe("pay execute: the payment", () => {
     expect(w.fake.stats).toMatchObject({ unpaid: 2, paid: 1 });
 
     expect(payTool.finish(intent, [outcome], w.tctx)).toEqual({ status: "succeeded", result: outcome.result });
+  });
+
+  it("keeps a paid body with NUL characters storable: U+0000 becomes U+FFFD in the stored text", async () => {
+    const paid = "sunny\u0000day";
+    const w = await world({ paidBody: paid, paidContentType: "text/plain" });
+    const { step } = await card(w);
+    const outcome = await step.execute(owner.signer());
+    expect(outcome).toMatchObject({
+      status: "succeeded",
+      result: { content_type: "text/plain", body: { untrusted: true, encoding: "utf8", data: "sunny\uFFFDday", bytes: Buffer.byteLength(paid), truncated: false } },
+    });
+    // Postgres jsonb refuses \u0000: the outcome as the tool returns it goes in as it is.
+    const [row] = await tc.db.query<{ data: string }>("select ($1::jsonb #>> '{body,data}') as data", [JSON.stringify(outcome.result)]);
+    expect(row?.data).toBe("sunny\uFFFDday");
   });
 
   it("auto never signs past the expiry the policy evaluated at build", async () => {

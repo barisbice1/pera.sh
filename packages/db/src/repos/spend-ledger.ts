@@ -154,6 +154,57 @@ export const releaseSpend = async (db: DbOrTx, p: Selector & { from?: readonly S
 export const markSpendUnknown = async (db: DbOrTx, p: Selector & { validUntil: Date | string | null }): Promise<SpendEntry[]> =>
   moveSpend(db, p, "unknown", ["reserved"], timeParamOrNull(p.validUntil));
 
+const setSpendState = async (tx: Tx, id: string, state: SpendState, now: string): Promise<SpendEntry[]> =>
+  all(tx, "update spend_ledger set state = $2, updated_at = $3 where id = $1 returning *", [id, state, now], toEntry);
+
+/**
+ * A transaction applied on chain that failed (plan 5.2, 5.5): its fee left the owner, nothing else did.
+ * In one transaction, settles `amount` of the operation's `asset` entries in `from` (default reserved),
+ * oldest first, and releases every other entry in `from`. An entry larger than what is left to settle
+ * is split: that part settled in place, the remainder a new released entry with the same created_at.
+ * Never settles more than the entries hold. Returns the entries it changed or created.
+ */
+export async function settlePartAndRelease(
+  db: DbOrTx,
+  p: { userId: string; operationId: string; asset: string; amount: bigint | string; from?: readonly SpendState[]; now?: Date },
+): Promise<SpendEntry[]> {
+  const from = checkStatuses("spend_state", p.from ?? ["reserved"], SPEND_STATES);
+  const now = timeParam(p.now ?? new Date());
+  let left = BigInt(amountParam(p.amount));
+  return inTransaction(db, async (tx) => {
+    const entries = await all(
+      tx,
+      `select * from spend_ledger where operation_id = $1 and user_id = $2 and state = any($3::text[])
+       order by created_at, id for update`,
+      [p.operationId, p.userId, from],
+      toEntry,
+    );
+    const out: SpendEntry[] = [];
+    for (const e of entries) {
+      const held = BigInt(e.amount);
+      const take = e.asset !== p.asset ? 0n : left < held ? left : held;
+      left -= take;
+      if (take === 0n) {
+        out.push(...(await setSpendState(tx, e.id, "released", now)));
+      } else if (take === held) {
+        out.push(...(await setSpendState(tx, e.id, "settled", now)));
+      } else {
+        out.push(
+          ...(await all(tx, "update spend_ledger set amount_stroops = $2, state = 'settled', updated_at = $3 where id = $1 returning *", [e.id, take.toString(), now], toEntry)),
+          ...(await all(
+            tx,
+            `insert into spend_ledger (id, user_id, operation_id, asset, amount_stroops, state, valid_until, created_at, updated_at)
+             values ($1, $2, $3, $4, $5, 'released', $6, $7, $8) returning *`,
+            [randomUUID(), e.userId, e.operationId, e.asset, (held - take).toString(), e.validUntil, e.createdAt, now],
+            toEntry,
+          )),
+        );
+      }
+    }
+    return out;
+  });
+}
+
 export const listSpendByOperation = async (db: DbOrTx, userId: string, operationId: string): Promise<SpendEntry[]> =>
   all(db, "select * from spend_ledger where operation_id = $1 and user_id = $2 order by created_at, id", [operationId, userId], toEntry);
 

@@ -10,6 +10,7 @@ import {
   reserveSpend,
   updateOperation,
   withSpendLock,
+  type Db,
   type Operation,
   type SpendEntry,
 } from "@pera/db";
@@ -348,6 +349,34 @@ async function step(f: Fixture, run: (signer: StepSigner, xdr: string, hash: str
 const freshState = (): OperationState => ({ intent: { paid: "1" }, steps: [], outcomes: [] });
 const chainTxsOf = async (f: Fixture) => (await listChainTxs(tc.db, f.owner.userId, f.op.id)).map((t) => ({ hash: t.hash, status: t.status, kind: t.kind }));
 const storedState = async (f: Fixture) => readState((await getOperation(tc.db, f.owner.userId, f.op.id))!);
+/** The step's transaction maxTime, as an ISO string. */
+const maxTimeOf = (built: BuiltStep): string => new Date(effectsValidUntilMs(built.effects)!).toISOString();
+/** Signs the step's envelope with `signer`, submits it to the FakeChain and maps the answer. */
+const submitted = async (f: Fixture, signer: StepSigner, xdr: string, hash: string): Promise<StepOutcome> =>
+  submitOutcome(await tc.chain.submit(attachSignature(xdr, f.owner.wallet.address, await signer.sign({ kind: "tx", xdr, hashHex: hash }))), "payment");
+
+/** tc.db, except that the first query `matches` accepts fails (a lost connection, a value the column refuses). */
+function failingOnce(db: Db, matches: (sql: string, params: readonly unknown[]) => boolean): Db {
+  let armed = true;
+  return {
+    kind: db.kind,
+    inTransaction: false,
+    async query<T = Record<string, unknown>>(sql: string, params: readonly unknown[] = []): Promise<T[]> {
+      if (armed && matches(sql, params)) {
+        armed = false;
+        throw new Error("outcome write failed");
+      }
+      return db.query<T>(sql, params);
+    },
+    exec: (sql) => db.exec(sql),
+    transaction: (fn) => db.transaction(fn),
+    close: async () => {},
+  };
+}
+
+/** The OperationState write that carries a step's outcome. */
+const outcomeSave = (sql: string, params: readonly unknown[]): boolean =>
+  sql.startsWith("update operations") && params.some((p) => typeof p === "string" && p.includes('"outcomes":[{'));
 
 describe("runStep", () => {
   it("saves the step first, records the transaction before the tool sees its signature, then the outcome", async () => {
@@ -400,12 +429,60 @@ describe("runStep", () => {
     expect((await spendOf(f)).map((e) => e.state)).toEqual(["released"]);
   });
 
-  it("unknown keeps the spend counted until the step's transaction expires", async () => {
+  it("a transaction applied on chain that failed keeps the fee it was charged settled; a refused one frees everything", async () => {
     const f = await fixture();
     await reserve(f, 10_000_100n);
-    const built = await step(f, async (_s, _x, hash) => ({ status: "unknown", chainTxs: [{ network: STELLAR_NETWORK, hash, kind: "payment", status: "unknown" }], result: { hash } }));
+    const ownerBefore = tc.chain.xlmOf(f.owner.wallet.address)!;
+    tc.chain.failNext({ resultCode: "tx_failed", operationCodes: ["op_underfunded"], rejected: false });
+    const applied = await step(f, (signer, xdr, hash) => submitted(f, signer, xdr, hash));
+    expect(await runStep({ ctx: tc.ctx, events: f.events, op: f.op, index: 0, built: applied, signer: f.owner.signer(), state: freshState() })).toMatchObject({
+      status: "failed",
+      result: { rejected: false },
+    });
+    // The network took the 100-stroop fee (plan 5.2: an XLM outflow) and nothing else.
+    expect(tc.chain.xlmOf(f.owner.wallet.address)).toBe(ownerBefore - 100n);
+    expect((await spendOf(f)).map((e) => [e.amount, e.state]).sort()).toEqual([
+      ["100", "settled"],
+      ["10000000", "released"],
+    ]);
+
+    const g = await fixture();
+    await reserve(g, 10_000_100n);
+    tc.chain.failNext({ resultCode: "tx_insufficient_fee" });
+    const refused = await step(g, (signer, xdr, hash) => submitted(g, signer, xdr, hash));
+    expect(await runStep({ ctx: tc.ctx, events: g.events, op: g.op, index: 0, built: refused, signer: g.owner.signer(), state: freshState() })).toMatchObject({
+      status: "failed",
+      result: { rejected: true },
+    });
+    expect(await spendOf(g)).toEqual([{ amount: "10000100", state: "released", validUntil: null }]);
+  });
+
+  it("a step that landed keeps its spend settled even when its outcome cannot be saved", async () => {
+    const f = await fixture();
+    await reserve(f, 10_000_100n);
+    const ctx = { ...tc.ctx, db: failingOnce(tc.db, outcomeSave) };
+    const built = await step(f, (signer, xdr, hash) => submitted(f, signer, xdr, hash));
+    await expect(runStep({ ctx, events: f.events, op: f.op, index: 0, built, signer: f.owner.signer(), state: freshState() })).rejects.toThrow("outcome write failed");
+    expect(await chainTxsOf(f)).toEqual([{ hash: built.hash, status: "succeeded", kind: "payment" }]);
+    expect((await spendOf(f)).map((e) => e.state)).toEqual(["settled"]);
+    // What runTool does with the error next: it frees a reservation, never what landed.
+    await releaseReserved(tc.ctx, f.op);
+    expect((await spendOf(f)).map((e) => e.state)).toEqual(["settled"]);
+  });
+
+  it("unknown keeps the spend counted until the transaction's maxTime, whatever the signing window", async () => {
+    const f = await fixture();
+    await reserve(f, 10_000_100n);
+    // The card goes stale after 60 s; the transaction can land for 120 s.
+    const unknown = async (_s: StepSigner, _x: string, hash: string): Promise<StepOutcome> => ({
+      status: "unknown",
+      chainTxs: [{ network: STELLAR_NETWORK, hash, kind: "payment", status: "unknown" }],
+      result: { hash },
+    });
+    const built = await step(f, unknown, tc.clock.now() + 60_000);
     await runStep({ ctx: tc.ctx, events: f.events, op: f.op, index: 0, built, signer: f.owner.signer(), state: freshState() });
-    expect(await spendOf(f)).toEqual([{ amount: "10000100", state: "unknown", validUntil: new Date(built.staleAt!).toISOString() }]);
+    expect(await spendOf(f)).toEqual([{ amount: "10000100", state: "unknown", validUntil: maxTimeOf(built) }]);
+    expect(Date.parse(maxTimeOf(built))).toBe(built.staleAt! + 60_000);
     expect(await chainTxsOf(f)).toEqual([{ hash: built.hash, status: "unknown", kind: "payment" }]);
   });
 
@@ -440,7 +517,7 @@ describe("runStep", () => {
     });
     const outcome = await runStep({ ctx: tc.ctx, events: f.events, op: f.op, index: 0, built, signer: f.owner.signer(), state: freshState() });
     expect(outcome).toMatchObject({ status: "unknown", chainTxs: [], error: { code: "step_interrupted" } });
-    expect(await spendOf(f)).toEqual([{ amount: "10000100", state: "unknown", validUntil: new Date(built.staleAt!).toISOString() }]);
+    expect(await spendOf(f)).toEqual([{ amount: "10000100", state: "unknown", validUntil: maxTimeOf(built) }]);
   });
 
   it("an envelope another operation holds is not sent: failed like tx_bad_seq, reservation kept", async () => {
@@ -489,7 +566,7 @@ describe("runStep", () => {
       error: { code: "step_interrupted", message: expect.any(String) },
     });
     expect(await chainTxsOf(f)).toEqual([{ hash: built.hash, status: "unknown", kind: "payment" }]);
-    expect(await spendOf(f)).toEqual([{ amount: "10000100", state: "unknown", validUntil: new Date(built.staleAt!).toISOString() }]);
+    expect(await spendOf(f)).toEqual([{ amount: "10000100", state: "unknown", validUntil: maxTimeOf(built) }]);
   });
 });
 
@@ -516,8 +593,12 @@ function defWith(finish: ToolDefinition<{ reason: string }, JsonValue>["finish"]
 }
 
 describe("finishOperation", () => {
+  const moveTo = (f: Fixture, status: Operation["status"], result?: ToolResult) =>
+    updateOperation(tc.db, { id: f.op.id, userId: f.owner.userId, patch: { status, ...(result ? { result } : {}) }, now: new Date(tc.clock.now()) });
+
   it("stores the result, settles the rest and announces it", async () => {
     const f = await fixture();
+    await moveTo(f, "running");
     await reserve(f, 5n);
     const state: OperationState = { intent: { a: 1 }, steps: [], outcomes: [succeeded(HASH_A)] };
     const r = await finishOperation({ ctx: tc.ctx, events: f.events, op: f.op, def: defWith((intent) => ({ status: "succeeded", result: { intent } })), state, tctx: f.tctx, mode: "auto" });
@@ -540,6 +621,7 @@ describe("finishOperation", () => {
 
   it("a finish() that throws still succeeds, with the raw step results", async () => {
     const f = await fixture();
+    await moveTo(f, "pending_approval");
     const state: OperationState = { intent: null, steps: [], outcomes: [succeeded(HASH_A), succeeded(HASH_B)] };
     const def = defWith(() => {
       throw new Error("tool bug");
@@ -563,6 +645,28 @@ describe("finishOperation", () => {
     await finishOperation({ ctx: tc.ctx, events: f.events, op: f.op, def, state, tctx: f.tctx, mode: "auto", from: ["unknown"] });
     expect(await getOperation(tc.db, f.owner.userId, f.op.id)).toMatchObject({ status: "submitted", result: { status: "submitted", result: { minting: true } } });
     expect(f.events.ofType("operation.succeeded", f.owner.userId).map((e) => e.payload["status"])).toEqual(["submitted"]);
+  });
+
+  it("never overwrites a decided operation: its stored result comes back and nothing is announced again", async () => {
+    const f = await fixture();
+    await reserve(f, 5n);
+    const state: OperationState = { intent: null, steps: [], outcomes: [succeeded(HASH_A)] };
+    const def = defWith(() => ({ status: "succeeded", result: { second: true } }));
+    // Not started yet: nothing to finish.
+    expect(await finishOperation({ ctx: tc.ctx, events: f.events, op: f.op, def, state, tctx: f.tctx, mode: "auto" })).toMatchObject({ result: { second: true } });
+    expect(await getOperation(tc.db, f.owner.userId, f.op.id)).toMatchObject({ status: "received", result: null });
+
+    const first: ToolResult = { status: "succeeded", operation_id: f.op.id, tool: "sign", mode: "ask", tx_hashes: [HASH_A], explorer: [stellarTxUrl(HASH_A)], result: { first: true } };
+    for (const [status, stored] of [
+      ["succeeded", first],
+      ["failed", { status: "failed", operation_id: f.op.id, tool: "sign", error: { code: "step_failed", message: "Step 1 failed." } }],
+    ] as const) {
+      await moveTo(f, status, stored as ToolResult);
+      const r = await finishOperation({ ctx: tc.ctx, events: f.events, op: f.op, def, state, tctx: f.tctx, mode: "ask", approvalId: "ap-1" });
+      expect(r).toEqual(stored);
+      expect(await getOperation(tc.db, f.owner.userId, f.op.id)).toMatchObject({ status, result: stored });
+    }
+    expect(f.events.forUser(f.owner.userId)).toEqual([]);
   });
 
   it("patchOperation wakes approval_status and honours its guard", async () => {

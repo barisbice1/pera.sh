@@ -14,6 +14,7 @@ import {
   listApprovals,
   listApprovalsPastSignatureDeadline,
   listExpiredApprovals,
+  listIdleApprovals,
   listInFlightApprovals,
   MAX_PENDING_APPROVALS,
   signatureDeadline,
@@ -130,6 +131,21 @@ describe("transitionApproval", () => {
     expect(await getApproval(db, other.id, a.id)).toBeNull();
   });
 
+  it("with signingHash, moves only while the parked request is the one with that hash", async () => {
+    const { user } = await seedUser(db);
+    const a = await openCard(user.id);
+    expect(await transitionApproval(db, { id: a.id, userId: user.id, from: ["pending"], to: "preparing", signingHash: "ab".repeat(32) })).toBeNull();
+    await transitionApproval(db, { id: a.id, userId: user.id, from: ["pending"], to: "preparing" });
+    const request = { kind: "tx", hashHex: "AB".repeat(32), xdr: "AAAA" };
+    await transitionApproval(db, { id: a.id, userId: user.id, from: ["preparing"], to: "awaiting_signature", patch: { signing: [request] } });
+    expect(await transitionApproval(db, { id: a.id, userId: user.id, from: ["awaiting_signature"], to: "submitting", signingHash: "cd".repeat(32) })).toBeNull();
+    expect((await getApproval(db, user.id, a.id))?.status).toBe("awaiting_signature");
+    expect(await transitionApproval(db, { id: a.id, userId: user.id, from: ["awaiting_signature"], to: "submitting", signingHash: "ab".repeat(32) })).toMatchObject({
+      status: "submitting",
+      signing: [request],
+    });
+  });
+
   it("throws for transitions the state machine does not have", async () => {
     const { user } = await seedUser(db);
     const a = await openCard(user.id);
@@ -214,6 +230,30 @@ describe("approval queries", () => {
     const inFlight = (await listInFlightApprovals(db)).map((x) => x.id);
     expect(inFlight).toContain(signing.id);
     expect(inFlight).not.toContain(fresh.id);
+  });
+
+  it("lists approvals left in a status since a time, oldest first, for the recovery pass", async () => {
+    const { user } = await seedUser(db);
+    const old = await openCard(user.id);
+    const recent = await openCard(user.id);
+    const waiting = await openCard(user.id);
+    for (const [x, t] of [
+      [old, at(1_000)],
+      [recent, at(5_000)],
+    ] as const) {
+      await transitionApproval(db, { id: x.id, userId: user.id, from: ["pending"], to: "preparing", now: t });
+      await transitionApproval(db, { id: x.id, userId: user.id, from: ["preparing"], to: "awaiting_signature", now: t });
+      await transitionApproval(db, { id: x.id, userId: user.id, from: ["awaiting_signature"], to: "submitting", now: t });
+    }
+    expect((await listIdleApprovals(db, { status: "submitting", updatedBefore: at(1_000) })).map((x) => x.id)).not.toContain(old.id);
+    const idle = (await listIdleApprovals(db, { status: "submitting", updatedBefore: at(1_001) })).map((x) => x.id);
+    expect(idle).toContain(old.id);
+    expect(idle).not.toContain(recent.id);
+    expect(idle).not.toContain(waiting.id);
+    const later = (await listIdleApprovals(db, { status: "submitting", updatedBefore: at(5_001) })).map((x) => x.id);
+    expect(later.indexOf(old.id)).toBeGreaterThanOrEqual(0);
+    expect(later.indexOf(old.id)).toBeLessThan(later.indexOf(recent.id));
+    await expect(listIdleApprovals(db, { status: "nope" as never, updatedBefore: at(0) })).rejects.toMatchObject({ code: "invalid_approval_status" });
   });
 
   it("computes the signing window as min(10 min, artefact expiry − 60 s)", () => {

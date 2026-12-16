@@ -1,20 +1,37 @@
 import { randomBytes } from "node:crypto";
-import { STELLAR_NETWORK, XLM_SAC, type Tool } from "@pera/core";
+import { STELLAR_NETWORK, USDC, XLM_SAC, type Tool } from "@pera/core";
 import { stellarTxUrl } from "@pera/core/explorer";
-import { createOperation, getApproval, getOperation, insertPolicy, listApprovals, listChainTxs, listSpendByOperation, recordChainTx } from "@pera/db";
+import { createOperation, getApproval, getOperation, insertPolicy, listApprovals, listChainTxs, listSpendByOperation, recordChainTx, transitionApproval, updateOperation, type Db } from "@pera/db";
 import { TEST_DB_TIMEOUT_MS } from "@pera/db/testing";
 import type { JsonValue, RequestFacts } from "@pera/policy";
 import { applyAuthEntrySignature, assemble, authEntryPayload, txHashHex, txPreconditions } from "@pera/stellar";
 import { call } from "@pera/stellar/testing";
-import { Account, Address, Asset, Keypair, Networks, Operation, TransactionBuilder, xdr } from "@stellar/stellar-sdk";
+import { computeDestMin } from "@pera/swap";
+import { PAIR, addressVal, classicTx, contractCall, i128Val, invocation, quoteRouterBody, swapArgs, type FakeReply } from "@pera/swap/testing";
+import { Account, Address, Asset, Keypair, Networks, Operation, TransactionBuilder, scValToNative, xdr, type Transaction } from "@stellar/stellar-sdk";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { z } from "zod";
 import type { AppContext, StellarGateway } from "../context";
-import { TEST_DEMO_CONTRACT_ID, buildTestContext, fakeServices, recordingEvents, type FakeChain, type RecordingEvents, type TestContext, type TestOwner } from "../testing";
+import {
+  TESTNET_USDC,
+  TEST_DEMO_CONTRACT_ID,
+  TEST_SOROSWAP_ROUTER,
+  buildSimulation,
+  buildTestContext,
+  fakeServices,
+  recordingEvents,
+  sacTransferEvent,
+  type FakeChain,
+  type RecordingEvents,
+  type TestContext,
+  type TestOwner,
+} from "../testing";
 import { decimalAmount, inputBase } from "../tools/common";
+import { signTool } from "../tools/sign";
 import { decodeTx, ownerSorobanCall, signAndSubmit, txStep } from "../tools/steps";
+import { swapTool } from "../tools/swap";
 import type { AgentCaller, ToolContext, ToolDefinition, ToolRegistry, ToolResult } from "../tools/types";
-import { createApprovalsService } from "./approvals";
+import { NOT_FOUND_GRACE_MS, createApprovalsService } from "./approvals";
 import { deploymentDefaultPolicy } from "./loaders";
 import { createOperationsService } from "./operations";
 import { watchedOperationCount } from "./pipeline";
@@ -203,6 +220,91 @@ function unrecordableTool(): ToolDefinition<PayInput, PayIntent> {
     },
   };
 }
+
+/**
+ * paymentTool whose builds go stale `staleMs` after they are made, each value once and the last one
+ * from then on (a quote or offer whose window ends before the transaction's 120 s maxTime). `builds` counts them.
+ */
+function staleAtTool(staleMs: number[]): ToolDefinition<PayInput, PayIntent> & { staleMs: number[]; builds: number } {
+  const base = paymentTool();
+  const tool: ToolDefinition<PayInput, PayIntent> & { staleMs: number[]; builds: number } = {
+    ...base,
+    staleMs,
+    builds: 0,
+    async build(intent, index, done, tctx) {
+      const step = await base.build(intent, index, done, tctx);
+      tool.builds += 1;
+      const ms = tool.staleMs.length > 1 ? tool.staleMs.shift()! : tool.staleMs[0]!;
+      return { ...step, staleAt: tctx.app.clock.now() + ms };
+    },
+  };
+  return tool;
+}
+
+/** "write": stepsTool, except that building step 2 never returns (the process "dies" while it is built). */
+function hangingSecondStepTool(): ToolDefinition<BaseInput, { fns: string[] }> & { building: Promise<void> } {
+  const base = stepsTool();
+  let mark: () => void = () => {};
+  const building = new Promise<void>((resolve) => {
+    mark = resolve;
+  });
+  return {
+    ...base,
+    building,
+    async build(intent, index, done, tctx) {
+      if (index === 0) return base.build(intent, index, done, tctx);
+      mark();
+      return new Promise(() => {});
+    },
+  };
+}
+
+type Trap = "hang" | "throw" | { delayMs: number };
+
+/**
+ * tc.db, except for the first query `matches` accepts once armed: "hang" never answers it (the process
+ * dies there, and every later query of it hangs too), "throw" fails it (a lost connection), a delay
+ * answers it late. `sprung` resolves when that query is reached.
+ */
+function trapDb(db: Db, matches: (sql: string, params: readonly unknown[]) => boolean, trap: Trap, opts: { armed?: boolean } = {}): Db & { sprung: Promise<void>; arm(): void } {
+  let spring: () => void = () => {};
+  const sprung = new Promise<void>((resolve) => {
+    spring = resolve;
+  });
+  let armed = opts.armed ?? true;
+  let dead = false;
+  const hang = <T>(): Promise<T> => new Promise<T>(() => {});
+  return {
+    kind: db.kind,
+    inTransaction: false,
+    async query<T = Record<string, unknown>>(sql: string, params: readonly unknown[] = []): Promise<T[]> {
+      if (dead) return hang();
+      if (!armed || !matches(sql, params)) return db.query<T>(sql, params);
+      armed = false;
+      spring();
+      if (trap === "hang") {
+        dead = true;
+        return hang();
+      }
+      if (trap === "throw") throw new Error("Connection terminated unexpectedly");
+      await new Promise((resolve) => setTimeout(resolve, trap.delayMs));
+      return db.query<T>(sql, params);
+    },
+    exec: (sql) => db.exec(sql),
+    transaction: (fn) => (dead ? hang() : db.transaction(fn)),
+    close: async () => {},
+    sprung,
+    arm() {
+      armed = true;
+    },
+  };
+}
+
+/** The operation's status patch to `status` (finishOperation's, failApproval's…). */
+const operationStatusUpdate =
+  (status: string) =>
+  (sql: string, params: readonly unknown[]): boolean =>
+    sql.startsWith("update operations") && params.includes(status);
 
 /** The FakeChain, except that submit() never answers (the process "dies" mid-submit); forward: whether the envelope reached the chain. */
 function stallingGateway(chain: FakeChain, opts: { forward: boolean }): StellarGateway & { submitted: Promise<string> } {
@@ -473,6 +575,27 @@ describe("ask: prepare compares the fresh build with the card", () => {
     expect((await h.approvals.prepare(owner.userId, r.approval_id)).approval.status).toBe("awaiting_signature");
   });
 
+  it("refuses to reopen a card whose call is already decided, without building anything", async () => {
+    let resolved = 0;
+    const h = harness({
+      sign: paymentTool((i) => {
+        resolved++;
+        return i;
+      }),
+    });
+    const { owner, caller, dest } = await newOwner();
+    for (const status of ["succeeded", "failed", "unknown", "denied"] as const) {
+      const r = await openCard(h, caller, pay(dest, "1"));
+      const calls = resolved;
+      await updateOperation(tc.db, { id: r.operation_id, userId: owner.userId, patch: { status }, now: new Date(tc.clock.now()) });
+      await expect(h.approvals.prepare(owner.userId, r.approval_id)).rejects.toMatchObject({ code: "approval_state", details: { status: "pending", operationStatus: status } });
+      expect(resolved).toBe(calls);
+      expect(await approvalOf(owner.userId, r.approval_id)).toMatchObject({ status: "pending", signing: null });
+      expect(await operationOf(owner.userId, r.operation_id)).toMatchObject({ status });
+      expect(await spendOf(owner.userId, r.operation_id)).toEqual([]);
+    }
+  });
+
   it("refuses a step that asks for a hash pera did not compute (G5) and reopens the card", async () => {
     const h = harness({ sign: mainnetHashTool() });
     const { owner, caller, dest } = await newOwner();
@@ -565,6 +688,63 @@ describe("ask: signatures", () => {
     expect(done).toMatchObject({ status: "succeeded", result: { status: "succeeded" } });
   });
 
+  it("after tx_bad_seq a tighter policy denies the card (denied, not failed) and the refused hash is in no result", async () => {
+    const h = harness({ sign: paymentTool() });
+    const { owner, caller, dest } = await newOwner();
+    const r = await openCard(h, caller, pay(dest, "1"));
+    const view = (await h.approvals.prepare(owner.userId, r.approval_id)).approval;
+    tc.chain.failNext({ resultCode: "tx_bad_seq" });
+    const back = await h.approvals.submitSignatures(owner.userId, r.approval_id, [owner.sign(view.signingRequests[0]!.hashHex)]);
+    expect(back).toMatchObject({ status: "pending", step: 0 });
+    // Nothing was applied: the refused attempt leaves no outcome behind.
+    expect(await operationOf(owner.userId, r.operation_id)).toMatchObject({ status: "pending_approval", effects: { outcomes: [] } });
+
+    const policy = deploymentDefaultPolicy(tc.ctx);
+    await insertPolicy(tc.db, { userId: owner.userId, rules: { ...policy, perCall: { ...policy.perCall, [XLM_SAC]: "5000000" } }, now: new Date(tc.clock.now()) });
+    const denied = await h.approvals.prepare(owner.userId, r.approval_id);
+    expect(denied).toMatchObject({ refreshed: true, approval: { status: "denied", result: { status: "denied", rule: "cap.per_call" } } });
+    expect(await operationOf(owner.userId, r.operation_id)).toMatchObject({ status: "denied", verdict: "deny", rule: "cap.per_call" });
+    expect(JSON.stringify((await operationOf(owner.userId, r.operation_id)).result)).not.toContain(view.signingRequests[0]!.hashHex);
+    expect((await spendOf(owner.userId, r.operation_id)).map((e) => e.state)).toEqual(["released"]);
+    expect(h.events.ofType("approval.resolved", owner.userId).map((e) => e.payload["status"])).toEqual(["denied"]);
+  });
+
+  it("a repeated signature for a request the step moved past is refused; the next request stays intact", async () => {
+    // The second delivery's wallet read is slow, so it reaches the database after the first delivery went on.
+    const db = trapDb(tc.db, (sql) => /from wallets/.test(sql), { delayMs: 300 }, { armed: false });
+    const h = harness({ write: authThenTxTool() }, { ...tc.ctx, db });
+    const { owner, caller } = await newOwner();
+    const r = await openCard(h, caller, { reason: "authorize the demo call" }, "write");
+    const auth = (await h.approvals.prepare(owner.userId, r.approval_id)).approval.signingRequests[0]!;
+    const signature = owner.sign(auth.hashHex);
+    db.arm();
+    const settle = (p: Promise<unknown>) =>
+      Promise.race([
+        p.then(
+          (value) => ({ value }),
+          (error: unknown) => ({ error }),
+        ),
+        new Promise<{ hung: true }>((resolve) => setTimeout(() => resolve({ hung: true }), 2_000)),
+      ]);
+    const both = await Promise.all([
+      settle(h.approvals.submitSignatures(owner.userId, r.approval_id, [signature])),
+      settle(h.approvals.submitSignatures(owner.userId, r.approval_id, [signature])),
+    ]);
+    // Neither hangs: one delivery moves the step on, the other finds it moved.
+    expect(both.filter((x) => "hung" in x)).toEqual([]);
+    const delivered = both.filter((x): x is { value: ApprovalView & { next: boolean } } => "value" in x);
+    expect(delivered).toHaveLength(1);
+    expect(delivered[0]).toMatchObject({ value: { status: "awaiting_signature", next: true, step: 0 } });
+    expect(both.filter((x) => "error" in x)).toMatchObject([{ error: { code: "approval_state" } }]);
+    const tx = delivered[0]!.value.signingRequests[0]!;
+    expect(tx.kind).toBe("tx");
+    expect(await approvalOf(owner.userId, r.approval_id)).toMatchObject({ status: "awaiting_signature", signing: [{ kind: "tx", hashHex: tx.hashHex }] });
+
+    const done = await h.approvals.submitSignatures(owner.userId, r.approval_id, [owner.sign(tx.hashHex)]);
+    expect(done).toMatchObject({ status: "succeeded", next: false, result: { status: "succeeded", tx_hashes: [tx.hashHex] } });
+    expect((await spendOf(owner.userId, r.operation_id)).every((e) => e.state === "settled")).toBe(true);
+  });
+
   it("an envelope another operation already holds sends nothing and reopens the card", async () => {
     const h = harness({ sign: paymentTool() });
     const { owner, caller, dest } = await newOwner();
@@ -590,11 +770,12 @@ describe("ask: signatures", () => {
     const unknown = await h.approvals.submitSignatures(owner.userId, r.approval_id, [owner.sign(view.signingRequests[0]!.hashHex)]);
     expect(unknown).toMatchObject({ status: "unknown", next: false, result: { status: "unknown", approval_id: r.approval_id } });
     expect(await operationOf(owner.userId, r.operation_id)).toMatchObject({ status: "unknown" });
-    expect((await spendOf(owner.userId, r.operation_id)).map((e) => e.state)).toEqual(["unknown"]);
+    // The payment landed: its spend moves to settled before the outcome is written, so the failed write leaves it counted.
+    expect((await spendOf(owner.userId, r.operation_id)).map((e) => e.state)).toEqual(["settled"]);
     expect(h.events.ofType("approval.resolved", owner.userId).map((e) => e.payload["status"])).toEqual(["unknown"]);
   });
 
-  it("a failed transaction fails the approval and frees the reservation", async () => {
+  it("a transaction applied on chain that failed fails the approval; its fee stays settled, the rest is freed", async () => {
     const h = harness({ sign: paymentTool() });
     const { owner, caller, dest } = await newOwner();
     const r = await openCard(h, caller, pay(dest, "1"));
@@ -602,8 +783,23 @@ describe("ask: signatures", () => {
     tc.chain.failNext({ resultCode: "tx_failed", operationCodes: ["op_underfunded"], rejected: false });
     const failed = await h.approvals.submitSignatures(owner.userId, r.approval_id, [owner.sign(view.signingRequests[0]!.hashHex)]);
     expect(failed).toMatchObject({ status: "failed", result: { status: "failed", error: { code: "tx_failed" }, approval_id: r.approval_id } });
-    expect((await spendOf(owner.userId, r.operation_id)).map((e) => e.state)).toEqual(["released"]);
+    // The network charged the 100-stroop fee (plan 5.2); the payment itself never left.
+    expect((await spendOf(owner.userId, r.operation_id)).map((e) => [e.amount, e.state]).sort()).toEqual([
+      ["100", "settled"],
+      ["10000000", "released"],
+    ]);
     expect(h.events.ofType("approval.resolved", owner.userId).at(-1)!.payload["status"]).toBe("failed");
+  });
+
+  it("a transaction refused at submission fails the approval and frees the whole reservation", async () => {
+    const h = harness({ sign: paymentTool() });
+    const { owner, caller, dest } = await newOwner();
+    const r = await openCard(h, caller, pay(dest, "1"));
+    const view = (await h.approvals.prepare(owner.userId, r.approval_id)).approval;
+    tc.chain.failNext({ resultCode: "tx_insufficient_fee" });
+    const failed = await h.approvals.submitSignatures(owner.userId, r.approval_id, [owner.sign(view.signingRequests[0]!.hashHex)]);
+    expect(failed).toMatchObject({ status: "failed", result: { status: "failed", error: { code: "tx_insufficient_fee" } } });
+    expect(await spendOf(owner.userId, r.operation_id)).toEqual([{ ...XLM_1, state: "released" }]);
   });
 });
 
@@ -704,6 +900,312 @@ describe("ask: restarts", () => {
     expect(after.events.forUser(owner.userId).map((e) => e.type)).toEqual(["approval.resolved", "operation.succeeded"]);
   });
 
+  it("a step that landed before a crash is finished by reconcile, never opened for a second payment", async () => {
+    const db = trapDb(tc.db, operationStatusUpdate("succeeded"), "hang");
+    const before = harness({ sign: paymentTool() }, { ...tc.ctx, db });
+    const { owner, caller, dest } = await newOwner();
+    const destBefore = tc.chain.xlmOf(dest)!;
+    const r = await openCard(before, caller, pay(dest, "1"));
+    const view = (await before.approvals.prepare(owner.userId, r.approval_id)).approval;
+    const hash = view.signingRequests[0]!.hashHex;
+    // The payment lands and is recorded; the process dies while finishing the operation.
+    void before.approvals.submitSignatures(owner.userId, r.approval_id, [owner.sign(hash)]);
+    await db.sprung;
+    expect(await approvalOf(owner.userId, r.approval_id)).toMatchObject({ status: "submitting" });
+    expect(await operationOf(owner.userId, r.operation_id)).toMatchObject({ status: "pending_approval" });
+    expect(tc.chain.xlmOf(dest)).toBe(destBefore + 10_000_000n);
+
+    const after = harness({ sign: paymentTool() });
+    await after.approvals.reconcile();
+    expect(await approvalOf(owner.userId, r.approval_id)).toMatchObject({ status: "succeeded" });
+    expect(await operationOf(owner.userId, r.operation_id)).toMatchObject({ status: "succeeded", result: { status: "succeeded", mode: "ask", tx_hashes: [hash] } });
+    expect(await spendOf(owner.userId, r.operation_id)).toEqual([{ ...XLM_1, state: "settled" }]);
+    expect(after.events.forUser(owner.userId).map((e) => e.type)).toEqual(["approval.resolved", "operation.succeeded"]);
+    expect(await after.approvals.status(caller, { approvalId: r.approval_id }, 0)).toMatchObject({ status: "succeeded", tx_hashes: [hash] });
+    // Nothing is left to approve: one payment.
+    await expect(after.approvals.prepare(owner.userId, r.approval_id)).rejects.toMatchObject({ code: "approval_state" });
+    expect(tc.chain.xlmOf(dest)).toBe(destBefore + 10_000_000n);
+  });
+
+  it("a landed transaction whose outcome was not saved yet is looked up, not sent again", async () => {
+    // The process dies right after chain_txs says succeeded, before the outcome reaches the operation.
+    const outcomeSave = (sql: string, params: readonly unknown[]) => sql.startsWith("update operations") && params.some((p) => typeof p === "string" && p.includes('"outcomes":[{'));
+    const db = trapDb(tc.db, outcomeSave, "hang");
+    const before = harness({ sign: paymentTool() }, { ...tc.ctx, db });
+    const { owner, caller, dest } = await newOwner();
+    const destBefore = tc.chain.xlmOf(dest)!;
+    const r = await openCard(before, caller, pay(dest, "1"));
+    const view = (await before.approvals.prepare(owner.userId, r.approval_id)).approval;
+    const hash = view.signingRequests[0]!.hashHex;
+    void before.approvals.submitSignatures(owner.userId, r.approval_id, [owner.sign(hash)]);
+    await db.sprung;
+    expect((await listChainTxs(tc.db, owner.userId, r.operation_id)).map((t) => t.status)).toEqual(["succeeded"]);
+    expect(await operationOf(owner.userId, r.operation_id)).toMatchObject({ effects: { outcomes: [] } });
+
+    const after = harness({ sign: paymentTool() });
+    await after.approvals.reconcile();
+    expect(await approvalOf(owner.userId, r.approval_id)).toMatchObject({ status: "succeeded" });
+    expect(await operationOf(owner.userId, r.operation_id)).toMatchObject({ status: "succeeded", result: { status: "succeeded", tx_hashes: [hash], result: { paid: "1", hash } } });
+    expect(await spendOf(owner.userId, r.operation_id)).toEqual([{ ...XLM_1, state: "settled" }]);
+    expect(tc.chain.xlmOf(dest)).toBe(destBefore + 10_000_000n);
+  });
+
+  it("a crash while the next step is built reopens the card at that step, never the one on chain", async () => {
+    const tool = hangingSecondStepTool();
+    const before = harness({ write: tool });
+    const { owner, caller } = await newOwner();
+    const r = await openCard(before, caller, { reason: "two calls" }, "write");
+    const one = (await before.approvals.prepare(owner.userId, r.approval_id)).approval.signingRequests[0]!;
+    void before.approvals.submitSignatures(owner.userId, r.approval_id, [owner.sign(one.hashHex)]);
+    await tool.building;
+    expect(await approvalOf(owner.userId, r.approval_id)).toMatchObject({ status: "submitting", step: 0 });
+
+    const after = harness({ write: stepsTool() });
+    await after.approvals.reconcile();
+    expect(await approvalOf(owner.userId, r.approval_id)).toMatchObject({ status: "pending", step: 1, signing: null });
+    expect(after.events.ofType("approval.requested", owner.userId).map((e) => e.payload)).toEqual([
+      { approvalId: r.approval_id, operationId: r.operation_id, tool: "write", title: "Call step_one then step_two" },
+    ]);
+    expect(await operationOf(owner.userId, r.operation_id)).toMatchObject({ status: "pending_approval" });
+
+    // The card is shown again with step 2's effects, then step 2 (not step 1) is signed.
+    const refreshed = await after.approvals.prepare(owner.userId, r.approval_id);
+    expect(refreshed).toMatchObject({ refreshed: true, approval: { status: "pending", step: 1 } });
+    expect(refreshed.approval.card.effects).toHaveLength(2);
+    const prepared = await after.approvals.prepare(owner.userId, r.approval_id);
+    expect(prepared).toMatchObject({ refreshed: false, approval: { status: "awaiting_signature", step: 1 } });
+    const two = prepared.approval.signingRequests[0]!;
+    expect(two.hashHex).not.toBe(one.hashHex);
+    const done = await signAll(after, owner, prepared.approval);
+    expect(done).toMatchObject({ status: "succeeded", result: { status: "succeeded", tx_hashes: [one.hashHex, two.hashHex] } });
+  });
+
+  it("a call that stopped halfway is reconciled by the expiry job once no run of this process drives it", async () => {
+    // A lost connection while the operation is finished: submitSignatures fails, the card stays submitting.
+    const db = trapDb(tc.db, operationStatusUpdate("succeeded"), "throw");
+    const h = harness({ sign: paymentTool() }, { ...tc.ctx, db });
+    const { owner, caller, dest } = await newOwner();
+    const r = await openCard(h, caller, pay(dest, "1"));
+    const view = (await h.approvals.prepare(owner.userId, r.approval_id)).approval;
+    const hash = view.signingRequests[0]!.hashHex;
+    await expect(h.approvals.submitSignatures(owner.userId, r.approval_id, [owner.sign(hash)])).rejects.toThrow("Connection terminated unexpectedly");
+    expect(await approvalOf(owner.userId, r.approval_id)).toMatchObject({ status: "submitting" });
+    // Meanwhile the user's other cards wait: one approval in flight per user.
+    const other = await openCard(h, caller, pay(dest, "1"));
+    await expect(h.approvals.prepare(owner.userId, other.approval_id)).rejects.toMatchObject({ code: "approval_state", details: { busy: r.approval_id } });
+
+    // Not before two quiet minutes.
+    tc.clock.advance(60_000);
+    await h.approvals.expire();
+    expect(await approvalOf(owner.userId, r.approval_id)).toMatchObject({ status: "submitting" });
+    tc.clock.advance(60_000);
+    await h.approvals.expire();
+    expect(await approvalOf(owner.userId, r.approval_id)).toMatchObject({ status: "submitting" });
+    tc.clock.advance(1_000);
+    expect(await h.approvals.expire()).toBeGreaterThanOrEqual(1);
+    expect(await approvalOf(owner.userId, r.approval_id)).toMatchObject({ status: "succeeded" });
+    expect(await operationOf(owner.userId, r.operation_id)).toMatchObject({ status: "succeeded", result: { status: "succeeded", tx_hashes: [hash] } });
+    expect(await spendOf(owner.userId, r.operation_id)).toEqual([{ ...XLM_1, state: "settled" }]);
+    expect(h.events.ofType("approval.resolved", owner.userId).map((e) => e.payload["status"])).toEqual(["succeeded"]);
+    expect((await h.approvals.prepare(owner.userId, other.approval_id)).approval.status).toBe("awaiting_signature");
+  });
+
+  it("the expiry job never touches a submitting card whose step is still running", async () => {
+    const stall = stallingGateway(tc.chain, { forward: false });
+    const h = harness({ sign: paymentTool() }, { ...tc.ctx, stellar: stall });
+    const { owner, caller, dest } = await newOwner();
+    const r = await openCard(h, caller, pay(dest, "1"));
+    const view = (await h.approvals.prepare(owner.userId, r.approval_id)).approval;
+    void h.approvals.submitSignatures(owner.userId, r.approval_id, [owner.sign(view.signingRequests[0]!.hashHex)]);
+    await stall.submitted;
+    tc.clock.advance(10 * 60_000);
+    await h.approvals.expire();
+    expect(await approvalOf(owner.userId, r.approval_id)).toMatchObject({ status: "submitting" });
+    expect((await spendOf(owner.userId, r.operation_id)).map((e) => e.state)).toEqual(["reserved"]);
+    expect(await listChainTxs(tc.db, owner.userId, r.operation_id)).toMatchObject([{ status: "pending" }]);
+  });
+
+  it("a card left preparing with no run of this process on it is reopened by the expiry job", async () => {
+    const h = harness({ sign: paymentTool() });
+    const { owner, caller, dest } = await newOwner();
+    const r = await openCard(h, caller, pay(dest, "1"));
+    // A prepare whose own way back to pending failed: the card stays preparing, nothing drives it.
+    await transitionApproval(tc.db, { id: r.approval_id, userId: owner.userId, from: ["pending"], to: "preparing", now: new Date(tc.clock.now()) });
+    const other = await openCard(h, caller, pay(dest, "1"));
+    await expect(h.approvals.prepare(owner.userId, other.approval_id)).rejects.toMatchObject({ code: "approval_state" });
+
+    tc.clock.advance(2 * 60_000);
+    await h.approvals.expire();
+    expect(await approvalOf(owner.userId, r.approval_id)).toMatchObject({ status: "preparing" });
+    tc.clock.advance(1_000);
+    expect(await h.approvals.expire()).toBeGreaterThanOrEqual(1);
+    expect(await approvalOf(owner.userId, r.approval_id)).toMatchObject({ status: "pending", signing: null });
+    expect(await operationOf(owner.userId, r.operation_id)).toMatchObject({ status: "pending_approval" });
+    expect(await spendOf(owner.userId, r.operation_id)).toEqual([]);
+    // The user's other cards move again, and so does this one.
+    expect((await h.approvals.prepare(owner.userId, other.approval_id)).approval.status).toBe("awaiting_signature");
+    await h.approvals.reject(owner.userId, other.approval_id);
+    expect((await h.approvals.prepare(owner.userId, r.approval_id)).approval.status).toBe("awaiting_signature");
+  });
+
+  it("the expiry job leaves a card alone while its prepare still runs", async () => {
+    const base = paymentTool();
+    let gate: Promise<void> | null = null;
+    let open: () => void = () => {};
+    const slow: ToolDefinition<PayInput, PayIntent> = {
+      ...base,
+      async build(...args) {
+        if (gate) await gate;
+        return base.build(...args);
+      },
+    };
+    const h = harness({ sign: slow });
+    const { owner, caller, dest } = await newOwner();
+    const r = await openCard(h, caller, pay(dest, "1"));
+    gate = new Promise<void>((resolve) => {
+      open = resolve;
+    });
+    const prepared = h.approvals.prepare(owner.userId, r.approval_id);
+    for (let i = 0; i < 100 && (await approvalOf(owner.userId, r.approval_id)).status !== "preparing"; i++) await new Promise((resolve) => setTimeout(resolve, 10));
+    expect(await approvalOf(owner.userId, r.approval_id)).toMatchObject({ status: "preparing" });
+    tc.clock.advance(10 * 60_000);
+    await h.approvals.expire();
+    expect(await approvalOf(owner.userId, r.approval_id)).toMatchObject({ status: "preparing" });
+    open();
+    expect((await prepared).approval.status).toBe("awaiting_signature");
+  });
+
+  it("a card closed after its call was decided another way leaves the call's result alone", async () => {
+    const h = harness({ sign: paymentTool() });
+    const { owner, caller, dest } = await newOwner();
+    // runTool failed after the card opened (its catch): the call is failed, the card still pending.
+    const decide = async (r: { operation_id: string }) => {
+      const result: ToolResult = { status: "failed", operation_id: r.operation_id, tool: "sign", error: { code: "internal_error", message: "pera hit an unexpected error while running this call." }, tx_hashes: [] };
+      await updateOperation(tc.db, { id: r.operation_id, userId: owner.userId, patch: { status: "failed", result }, now: new Date(tc.clock.now()) });
+      return result;
+    };
+    const rejected = await openCard(h, caller, pay(dest, "1"));
+    const failed = await decide(rejected);
+    await h.approvals.reject(owner.userId, rejected.approval_id);
+    expect(await approvalOf(owner.userId, rejected.approval_id)).toMatchObject({ status: "rejected" });
+    expect(await operationOf(owner.userId, rejected.operation_id)).toMatchObject({ status: "failed", result: failed });
+    expect(await h.approvals.status(caller, { approvalId: rejected.approval_id }, 0)).toEqual(failed);
+
+    const expired = await openCard(h, caller, pay(dest, "1"));
+    const failedToo = await decide(expired);
+    tc.clock.advance(31 * 60_000);
+    await h.approvals.expire();
+    expect(await approvalOf(owner.userId, expired.approval_id)).toMatchObject({ status: "expired" });
+    expect(await operationOf(owner.userId, expired.operation_id)).toMatchObject({ status: "failed", result: failedToo });
+    expect(await h.approvals.status(caller, { operationId: expired.operation_id }, 0)).toEqual(failedToo);
+
+    // A card the owner rejects while its call waits: the call is rejected, as before.
+    const plain = await openCard(h, caller, pay(dest, "1"));
+    await h.approvals.reject(owner.userId, plain.approval_id);
+    expect(await operationOf(owner.userId, plain.operation_id)).toMatchObject({ status: "rejected", result: { status: "rejected", approval_id: plain.approval_id } });
+    expect(await h.approvals.status(caller, { approvalId: plain.approval_id }, 0)).toEqual({ status: "rejected", operation_id: plain.operation_id, tool: "sign", approval_id: plain.approval_id });
+  });
+
+  it("a call finished before a crash while its card was still submitting: reconcile moves the card and keeps the stored result", async () => {
+    // The process dies while the card follows the operation, which already holds its result.
+    const cardDone = (sql: string, params: readonly unknown[]) => sql.startsWith("update approvals") && params.includes("succeeded");
+    const db = trapDb(tc.db, cardDone, "hang");
+    const before = harness({ sign: paymentTool() }, { ...tc.ctx, db });
+    const { owner, caller, dest } = await newOwner();
+    const destBefore = tc.chain.xlmOf(dest)!;
+    const r = await openCard(before, caller, pay(dest, "1"));
+    const view = (await before.approvals.prepare(owner.userId, r.approval_id)).approval;
+    const hash = view.signingRequests[0]!.hashHex;
+    void before.approvals.submitSignatures(owner.userId, r.approval_id, [owner.sign(hash)]);
+    await db.sprung;
+    const stored = (await operationOf(owner.userId, r.operation_id)).result;
+    expect(stored).toMatchObject({ status: "succeeded", tx_hashes: [hash], result: { paid: "1", hash } });
+    expect(await approvalOf(owner.userId, r.approval_id)).toMatchObject({ status: "submitting" });
+
+    // A finish() that would now answer differently: the stored result stands.
+    const after = harness({ sign: { ...paymentTool(), finish: () => ({ status: "succeeded", result: { second: true } }) } });
+    await after.approvals.reconcile();
+    expect(await approvalOf(owner.userId, r.approval_id)).toMatchObject({ status: "succeeded" });
+    expect((await operationOf(owner.userId, r.operation_id)).result).toEqual(stored);
+    expect(await after.approvals.status(caller, { approvalId: r.approval_id }, 0)).toEqual(stored);
+    expect(after.events.forUser(owner.userId).map((e) => e.type)).toEqual(["approval.resolved", "operation.succeeded"]);
+    expect(await spendOf(owner.userId, r.operation_id)).toEqual([{ ...XLM_1, state: "settled" }]);
+    expect(tc.chain.xlmOf(dest)).toBe(destBefore + 10_000_000n);
+  });
+
+  it("a signed message whose call was not finished before a crash: reconcile finishes it from the recorded outcome, never calls it unknown", async () => {
+    // No transaction to look up: only the recorded outcome says the step ran.
+    const db = trapDb(tc.db, operationStatusUpdate("succeeded"), "hang");
+    const before = harness({ sign: signTool }, { ...tc.ctx, db });
+    const { owner, caller } = await newOwner();
+    const r = await openCard(before, caller, { reason: "prove the wallet", kind: "message", message: "hello from the owner" });
+    const request = (await before.approvals.prepare(owner.userId, r.approval_id)).approval.signingRequests[0]!;
+    expect(request.kind).toBe("message");
+    void before.approvals.submitSignatures(owner.userId, r.approval_id, [owner.sign(request.hashHex)]);
+    await db.sprung;
+    expect(await approvalOf(owner.userId, r.approval_id)).toMatchObject({ status: "submitting" });
+    expect(await operationOf(owner.userId, r.operation_id)).toMatchObject({ status: "pending_approval", effects: { outcomes: [{ status: "succeeded" }] } });
+
+    const after = harness({ sign: signTool });
+    await after.approvals.reconcile();
+    expect(await approvalOf(owner.userId, r.approval_id)).toMatchObject({ status: "succeeded" });
+    expect(await operationOf(owner.userId, r.operation_id)).toMatchObject({ status: "succeeded", result: { status: "succeeded", result: { hash: request.hashHex } } });
+    expect(after.events.forUser(owner.userId).map((e) => e.type)).toEqual(["approval.resolved", "operation.succeeded"]);
+  });
+
+  it("the last of two steps landed and was recorded before a crash: reconcile finishes the call with both hashes", async () => {
+    const db = trapDb(tc.db, operationStatusUpdate("succeeded"), "hang");
+    const before = harness({ write: stepsTool() }, { ...tc.ctx, db });
+    const { owner, caller } = await newOwner();
+    const r = await openCard(before, caller, { reason: "two calls" }, "write");
+    const one = (await before.approvals.prepare(owner.userId, r.approval_id)).approval.signingRequests[0]!;
+    const next = await before.approvals.submitSignatures(owner.userId, r.approval_id, [owner.sign(one.hashHex)]);
+    expect(next).toMatchObject({ status: "awaiting_signature", step: 1, next: true });
+    const two = next.signingRequests[0]!;
+    void before.approvals.submitSignatures(owner.userId, r.approval_id, [owner.sign(two.hashHex)]);
+    await db.sprung;
+    expect(await approvalOf(owner.userId, r.approval_id)).toMatchObject({ status: "submitting", step: 1 });
+
+    const after = harness({ write: stepsTool() });
+    await after.approvals.reconcile();
+    expect(await approvalOf(owner.userId, r.approval_id)).toMatchObject({ status: "succeeded" });
+    expect(await operationOf(owner.userId, r.operation_id)).toMatchObject({ status: "succeeded", result: { status: "succeeded", tx_hashes: [one.hashHex, two.hashHex] } });
+    expect((await spendOf(owner.userId, r.operation_id)).map((e) => e.state)).not.toContain("reserved");
+    await expect(after.approvals.prepare(owner.userId, r.approval_id)).rejects.toMatchObject({ code: "approval_state" });
+  });
+
+  it("tx_bad_seq, then a crash before the card reopened: reconcile reopens it, nothing was applied, and one payment follows", async () => {
+    const reopen = (sql: string, params: readonly unknown[]) => sql.startsWith("update approvals") && params.includes("pending");
+    const db = trapDb(tc.db, reopen, "hang", { armed: false });
+    const before = harness({ sign: paymentTool() }, { ...tc.ctx, db });
+    const { owner, caller, dest } = await newOwner();
+    const destBefore = tc.chain.xlmOf(dest)!;
+    const r = await openCard(before, caller, pay(dest, "1"));
+    const view = (await before.approvals.prepare(owner.userId, r.approval_id)).approval;
+    const refused = view.signingRequests[0]!.hashHex;
+    db.arm();
+    tc.chain.failNext({ resultCode: "tx_bad_seq" });
+    void before.approvals.submitSignatures(owner.userId, r.approval_id, [owner.sign(refused)]);
+    await db.sprung;
+    // The refused attempt's outcome is gone from the state; chain_txs keeps it as failed.
+    expect(await approvalOf(owner.userId, r.approval_id)).toMatchObject({ status: "submitting", step: 0 });
+    expect(await operationOf(owner.userId, r.operation_id)).toMatchObject({ status: "pending_approval", effects: { outcomes: [] } });
+    expect((await listChainTxs(tc.db, owner.userId, r.operation_id)).map((t) => ({ hash: t.hash, status: t.status }))).toEqual([{ hash: refused, status: "failed" }]);
+
+    const after = harness({ sign: paymentTool() });
+    await after.approvals.reconcile();
+    expect(await approvalOf(owner.userId, r.approval_id)).toMatchObject({ status: "pending", step: 0, signing: null });
+    expect(await operationOf(owner.userId, r.operation_id)).toMatchObject({ status: "pending_approval" });
+    expect((await spendOf(owner.userId, r.operation_id)).map((e) => e.state)).toEqual(["released"]);
+
+    // A second later: a new envelope (another maxTime), so the refused hash cannot reappear by coincidence.
+    tc.clock.advance(1_000);
+    const done = await signAll(after, owner, (await after.approvals.prepare(owner.userId, r.approval_id)).approval);
+    expect(done).toMatchObject({ status: "succeeded", result: { status: "succeeded" } });
+    expect(JSON.stringify(done.result)).not.toContain(refused);
+    expect(tc.chain.xlmOf(dest)).toBe(destBefore + 10_000_000n);
+  });
+
   it("a transaction that never reached the network: unknown, then failed once it expired", async () => {
     const stall = stallingGateway(tc.chain, { forward: false });
     const before = harness({ sign: paymentTool() }, { ...tc.ctx, stellar: stall });
@@ -724,7 +1226,14 @@ describe("ask: restarts", () => {
     await after.approvals.resolveUnknown();
     expect(await operationOf(owner.userId, r.operation_id)).toMatchObject({ status: "unknown" });
 
+    // At maxTime RPC may not serve the last ledgers yet: "not found" is final only NOT_FOUND_GRACE_MS later.
     tc.clock.set(Date.parse(spend[0]!.validUntil!));
+    await after.approvals.resolveUnknown();
+    expect(await operationOf(owner.userId, r.operation_id)).toMatchObject({ status: "unknown" });
+    expect((await spendOf(owner.userId, r.operation_id)).map((e) => e.state)).toEqual(["unknown"]);
+    expect((await listChainTxs(tc.db, owner.userId, r.operation_id)).map((t) => t.status)).not.toContain("failed");
+
+    tc.clock.set(Date.parse(spend[0]!.validUntil!) + NOT_FOUND_GRACE_MS);
     await after.approvals.resolveUnknown();
     expect(await operationOf(owner.userId, r.operation_id)).toMatchObject({ status: "failed", result: { status: "failed", error: { code: "not_on_chain" } } });
     expect((await spendOf(owner.userId, r.operation_id)).map((e) => e.state)).toEqual(["released"]);
@@ -748,6 +1257,260 @@ describe("ask: restarts", () => {
     expect(await spendOf(owner.userId, r.operation_id)).toEqual([{ ...XLM_1, state: "settled" }]);
     expect(await approvalOf(owner.userId, r.approval_id)).toMatchObject({ status: "unknown" });
     expect(await h.approvals.status(caller, { approvalId: r.approval_id }, 0)).toMatchObject({ status: "succeeded" });
+  });
+});
+
+describe("ask: unknown outcomes and the signing window against the transaction's validity", () => {
+  it("an unknown transaction stays counted until its maxTime, past the card's window, and settles when it lands late", async () => {
+    // The card goes stale 90 s after the build (30 s to sign); the transaction can land for 120 s.
+    const h = harness({ sign: staleAtTool([90_000]) });
+    const { owner, caller, dest } = await newOwner();
+    const r = await openCard(h, caller, pay(dest, "1"));
+    const view = (await h.approvals.prepare(owner.userId, r.approval_id)).approval;
+    const request = view.signingRequests[0]!;
+    if (request.kind !== "tx") throw new Error("expected a transaction");
+    const staleAt = tc.clock.now() + 90_000;
+    const maxTime = Number(txPreconditions(request.xdr).timeBounds!.maxTime) * 1000;
+    expect(maxTime).toBeGreaterThan(staleAt);
+    tc.chain.timeoutNext({ applied: false });
+    expect(await h.approvals.submitSignatures(owner.userId, r.approval_id, [owner.sign(request.hashHex)])).toMatchObject({ status: "unknown" });
+    const spend = await listSpendByOperation(tc.db, owner.userId, r.operation_id);
+    expect(spend.map((e) => ({ state: e.state, validUntil: e.validUntil }))).toEqual([{ state: "unknown", validUntil: new Date(maxTime).toISOString() }]);
+
+    // Past the card's window, inside the transaction's: undecided; nothing is marked failed or freed.
+    tc.clock.set(staleAt + 1_000);
+    await h.approvals.resolveUnknown();
+    expect(await operationOf(owner.userId, r.operation_id)).toMatchObject({ status: "unknown" });
+    expect((await spendOf(owner.userId, r.operation_id)).map((e) => e.state)).toEqual(["unknown"]);
+    expect((await listChainTxs(tc.db, owner.userId, r.operation_id)).map((t) => t.status)).toEqual(["unknown"]);
+
+    // The signed envelope reaches a ledger before its maxTime after all.
+    const sent = tc.chain.submissions.find((s) => s.hash === request.hashHex)!;
+    expect((await tc.chain.submit(sent.xdr)).status).toBe("success");
+    await h.approvals.resolveUnknown();
+    expect(await operationOf(owner.userId, r.operation_id)).toMatchObject({ status: "succeeded", result: { status: "succeeded", tx_hashes: [request.hashHex] } });
+    expect(await spendOf(owner.userId, r.operation_id)).toEqual([{ ...XLM_1, state: "settled" }]);
+    expect((await listChainTxs(tc.db, owner.userId, r.operation_id)).map((t) => t.status)).toEqual(["succeeded"]);
+  });
+
+  it("an unknown transaction found failed on chain fails the call; its fee stays settled, the rest is freed", async () => {
+    const h = harness({ sign: paymentTool() });
+    const { owner, caller } = await newOwner();
+    // No such account: the payment fails when applied (op_no_destination), the fee is charged.
+    const nowhere = Keypair.random().publicKey();
+    const r = await openCard(h, caller, pay(nowhere, "1"));
+    const view = (await h.approvals.prepare(owner.userId, r.approval_id)).approval;
+    tc.chain.timeoutNext({ applied: true });
+    expect(await h.approvals.submitSignatures(owner.userId, r.approval_id, [owner.sign(view.signingRequests[0]!.hashHex)])).toMatchObject({ status: "unknown" });
+    await h.approvals.resolveUnknown();
+    expect(await operationOf(owner.userId, r.operation_id)).toMatchObject({ status: "failed", result: { status: "failed", error: { code: "tx_failed" } } });
+    expect((await spendOf(owner.userId, r.operation_id)).map((e) => [e.amount, e.state]).sort()).toEqual([
+      ["100", "settled"],
+      ["10000000", "released"],
+    ]);
+  });
+
+  it("a build that leaves no time to sign is made once more, then refused: nothing is parked or reserved", async () => {
+    const tool = staleAtTool([120_000]);
+    const h = harness({ sign: tool });
+    const { owner, caller, dest } = await newOwner();
+    const r = await openCard(h, caller, pay(dest, "1"));
+    // Stale 60 s after the build: the signing deadline (staleAt − 60 s) is now.
+    tool.staleMs = [60_000];
+    const builds = tool.builds;
+    await expect(h.approvals.prepare(owner.userId, r.approval_id)).rejects.toMatchObject({ code: "signing_window_passed", details: { step: 0 } });
+    expect(tool.builds - builds).toBe(2);
+    expect(await approvalOf(owner.userId, r.approval_id)).toMatchObject({ status: "pending", signing: null, signatureDeadline: null });
+    expect(await spendOf(owner.userId, r.operation_id)).toEqual([]);
+  });
+
+  it("a build that leaves no time to sign is replaced by a fresh one that does", async () => {
+    const tool = staleAtTool([120_000]);
+    const h = harness({ sign: tool });
+    const { owner, caller, dest } = await newOwner();
+    const r = await openCard(h, caller, pay(dest, "1"));
+    tool.staleMs = [30_000, 120_000];
+    const builds = tool.builds;
+    const prepared = await h.approvals.prepare(owner.userId, r.approval_id);
+    expect(tool.builds - builds).toBe(2);
+    expect(prepared.approval).toMatchObject({ status: "awaiting_signature", signatureDeadline: new Date(tc.clock.now() + 60_000).toISOString() });
+    // Parked with time left: the expiry job leaves it alone.
+    await h.approvals.expire();
+    expect(await approvalOf(owner.userId, r.approval_id)).toMatchObject({ status: "awaiting_signature" });
+    expect((await signAll(h, owner, prepared.approval)).status).toBe("succeeded");
+  });
+
+  it("a next step that leaves no time to sign goes back to pending at that step, never waits with a past deadline", async () => {
+    const base = stepsTool();
+    let tight = true;
+    const tool: ToolDefinition<BaseInput, { fns: string[] }> = {
+      ...base,
+      async build(intent, index, done, tctx) {
+        const step = await base.build(intent, index, done, tctx);
+        // Step 2 goes stale 60 s after each build while `tight`: no time to sign it.
+        return index === 1 && tight ? { ...step, staleAt: tctx.app.clock.now() + 60_000 } : step;
+      },
+    };
+    const h = harness({ write: tool });
+    const { owner, caller } = await newOwner();
+    const r = await openCard(h, caller, { reason: "two calls" }, "write");
+    const one = (await h.approvals.prepare(owner.userId, r.approval_id)).approval.signingRequests[0]!;
+    const after = await h.approvals.submitSignatures(owner.userId, r.approval_id, [owner.sign(one.hashHex)]);
+    expect(after).toMatchObject({ status: "pending", step: 1, next: false, signingRequests: [], signatureDeadline: null });
+
+    tight = false;
+    let prepared = await h.approvals.prepare(owner.userId, r.approval_id);
+    if (prepared.refreshed) prepared = await h.approvals.prepare(owner.userId, r.approval_id);
+    expect(prepared.approval).toMatchObject({ status: "awaiting_signature", step: 1 });
+    expect((await signAll(h, owner, prepared.approval)).status).toBe("succeeded");
+  });
+});
+
+describe("ask: a step built after the previous one landed", () => {
+  const ROUTER_FN = "swap_exact_tokens_for_tokens";
+  const ONE_XLM = 10_000_000n;
+  /** minResourceFee of the fake Soroswap simulations. */
+  const RESOURCE_FEE = 60_000n;
+  const nowSec = (): number => Math.floor(tc.clock.now() / 1000);
+
+  /** POST /quote: amountOut from `out`, otherAmountThreshold at exactly the requested slippage. */
+  function quoteReply(body: unknown, out: (amountIn: bigint) => bigint): FakeReply {
+    const b = body as { assetIn: string; assetOut: string; amount: string; slippageBps: number };
+    const amountOut = out(BigInt(b.amount));
+    const minOut = computeDestMin(amountOut, b.slippageBps).toString();
+    const path = [b.assetIn, b.assetOut];
+    return {
+      status: 201,
+      body: {
+        ...quoteRouterBody(),
+        assetIn: b.assetIn,
+        assetOut: b.assetOut,
+        amountIn: b.amount,
+        amountOut: amountOut.toString(),
+        otherAmountThreshold: minOut,
+        platform: "router",
+        rawTrade: { amountIn: b.amount, amountOutMin: minOut, path },
+        routePlan: [{ swapInfo: { protocol: "soroswap", path }, percent: "100" }],
+      },
+    };
+  }
+
+  /** POST /quote/build: the router swap for `from` (source-account auth, simulated and assembled), as Soroswap returns it. */
+  function buildReply(body: unknown): FakeReply {
+    const b = body as { quote: { assetIn: string; assetOut: string; amountIn: string; otherAmountThreshold: string }; from: string };
+    const amountIn = BigInt(b.quote.amountIn);
+    const args = swapArgs({ kind: "router", owner: b.from, recipient: b.from, tokenIn: b.quote.assetIn, tokenOut: b.quote.assetOut, amountIn, minOut: BigInt(b.quote.otherAmountThreshold) });
+    const call = contractCall(TEST_SOROSWAP_ROUTER, ROUTER_FN, args);
+    const pull = invocation(contractCall(b.quote.assetIn, "transfer", [addressVal(b.from), addressVal(PAIR), i128Val(amountIn)]));
+    const auth = new xdr.SorobanAuthorizationEntry({ credentials: xdr.SorobanCredentials.sorobanCredentialsSourceAccount(), rootInvocation: invocation(call, [pull]) });
+    const op = Operation.invokeHostFunction({ func: xdr.HostFunction.hostFunctionTypeInvokeContract(call), auth: [auth] });
+    const raw = TransactionBuilder.fromXDR(classicTx({ source: b.from, ops: [op], sequence: tc.chain.sequenceOf(b.from)!.toString(), maxTime: nowSec() + 180 }), Networks.TESTNET) as Transaction;
+    return { status: 201, body: { xdr: assemble(raw, buildSimulation({ minResourceFee: RESOURCE_FEE }, tc.chain.currentLedger().sequence)).toXDR() } };
+  }
+
+  /** Soroswap's 428 for an owner without a USDC trustline, carrying the owner's unsigned changeTrust. */
+  function trustlineRequired(owner: string): FakeReply {
+    const changeTrust = classicTx({ source: owner, ops: [Operation.changeTrust({ asset: TESTNET_USDC })], sequence: tc.chain.sequenceOf(owner)!.toString(), maxTime: nowSec() + 180 });
+    return { status: 428, body: { action: "CREATE_TRUSTLINE", message: "Trustline required", actionData: { xdr: changeTrust, signer: owner, assetCode: "USDC", assetIssuer: USDC.issuer } } };
+  }
+
+  /** The router on the FakeChain: the simulation's token events and the transfers a submission applies. */
+  function routerPool(out: (amountIn: bigint) => bigint): () => void {
+    const read = (args: xdr.ScVal[]) => {
+      const path = scValToNative(args[2]!) as string[];
+      return { tokenIn: path[0]!, tokenOut: path[path.length - 1]!, amountIn: BigInt(scValToNative(args[0]!) as bigint), to: scValToNative(args[3]!) as string };
+    };
+    const event = (token: string, from: string, to: string, amount: bigint) => sacTransferEvent(token === USDC.sac ? "USDC" : "XLM", from, to, amount);
+    const stopSimulation = tc.chain.simulateCall(TEST_SOROSWAP_ROUTER, ROUTER_FN, (args, tx) => {
+      const c = read(args);
+      return { events: [event(c.tokenIn, tx.source, PAIR, c.amountIn), event(c.tokenOut, PAIR, c.to, out(c.amountIn))], minResourceFee: RESOURCE_FEE };
+    });
+    const stopInvoke = tc.chain.onInvoke(TEST_SOROSWAP_ROUTER, ROUTER_FN, (args, tx) => {
+      const c = read(args);
+      return {
+        transfers: [
+          { token: c.tokenIn, from: tx.source, to: PAIR, amount: c.amountIn },
+          { token: c.tokenOut, from: PAIR, to: c.to, amount: out(c.amountIn) },
+        ],
+      };
+    });
+    return () => {
+      stopSimulation();
+      stopInvoke();
+    };
+  }
+
+  const floorOf = (card: ApprovalView["card"]): bigint => (card.facts.tool === "swap" && card.facts.quote ? BigInt(card.facts.quote.minOut) : -1n);
+
+  it("a trustline, then a fresh quote below the card's floor: the card is refreshed, nothing is signed (plan 5.4)", async () => {
+    let pct = 100n;
+    // 1 XLM → 2.3752475 Circle USDC (the recorded strict-send rate), times pct %.
+    const out = (amountIn: bigint): bigint => (amountIn * 23_752_475n * pct) / (ONE_XLM * 100n);
+    const { owner, caller } = await newOwner();
+    const address = owner.wallet.address;
+    tc.chain.setTokenBalance(USDC.sac, PAIR, 10n ** 15n);
+    tc.useSoroswap({ quote: (body) => quoteReply(body, out), build: (body) => (tc.chain.trustlineOf(address, "USDC") ? buildReply(body) : trustlineRequired(address)) });
+    const stopPool = routerPool(out);
+    try {
+      const h = harness({ swap: swapTool });
+      const r = await openCard(h, caller, { reason: "rebalance", asset_in: "XLM", asset_out: "USDC", amount: "1" }, "swap");
+      const prepared = await h.approvals.prepare(owner.userId, r.approval_id);
+      expect(prepared.approval).toMatchObject({ status: "awaiting_signature", step: 0, card: { steps: ["trustline", "swap"] } });
+      const approvedFloor = floorOf(prepared.approval.card);
+      expect(approvedFloor).toBe(23_633_712n);
+      const trust = prepared.approval.signingRequests[0]!;
+
+      // The price drops while the owner signs the trustline.
+      pct = 90n;
+      const after = await h.approvals.submitSignatures(owner.userId, r.approval_id, [owner.sign(trust.hashHex)]);
+      expect(after).toMatchObject({ status: "pending", step: 1, next: false, signingRequests: [] });
+      expect(tc.chain.trustlineOf(address, "USDC")).toMatchObject({ balance: 0n });
+      const newFloor = floorOf(after.card);
+      expect(newFloor).toBe(computeDestMin(out(ONE_XLM), 50));
+      expect(newFloor).toBeLessThan(approvedFloor);
+      expect(after.card.effects).toHaveLength(2);
+      expect(h.events.ofType("approval.requested", owner.userId)).toHaveLength(2);
+      expect(await operationOf(owner.userId, r.operation_id)).toMatchObject({ status: "pending_approval" });
+
+      // The owner approves the refreshed card: the swap is built again and matches it.
+      const again = await h.approvals.prepare(owner.userId, r.approval_id);
+      expect(again).toMatchObject({ refreshed: false, approval: { status: "awaiting_signature", step: 1 } });
+      const done = await signAll(h, owner, again.approval);
+      expect(done).toMatchObject({ status: "succeeded", result: { status: "succeeded" } });
+      expect(tc.chain.trustlineOf(address, "USDC")!.balance).toBeGreaterThanOrEqual(newFloor);
+    } finally {
+      stopPool();
+      tc.useSoroswap({});
+    }
+  });
+
+  it("a trustline, then a fresh quote at or above the card's floor: the swap is asked for at once, the floor unchanged", async () => {
+    let pct = 100n;
+    const out = (amountIn: bigint): bigint => (amountIn * 23_752_475n * pct) / (ONE_XLM * 100n);
+    const { owner, caller } = await newOwner();
+    const address = owner.wallet.address;
+    tc.chain.setTokenBalance(USDC.sac, PAIR, 10n ** 15n);
+    tc.useSoroswap({ quote: (body) => quoteReply(body, out), build: (body) => (tc.chain.trustlineOf(address, "USDC") ? buildReply(body) : trustlineRequired(address)) });
+    const stopPool = routerPool(out);
+    try {
+      const h = harness({ swap: swapTool });
+      const r = await openCard(h, caller, { reason: "rebalance", asset_in: "XLM", asset_out: "USDC", amount: "1" }, "swap");
+      const prepared = await h.approvals.prepare(owner.userId, r.approval_id);
+      const approvedFloor = floorOf(prepared.approval.card);
+      // The price improves while the owner signs the trustline.
+      pct = 101n;
+      const after = await h.approvals.submitSignatures(owner.userId, r.approval_id, [owner.sign(prepared.approval.signingRequests[0]!.hashHex)]);
+      expect(after).toMatchObject({ status: "awaiting_signature", step: 1, next: true });
+      expect(after.signingRequests[0]!.kind).toBe("tx");
+      expect(floorOf(after.card)).toBe(approvedFloor);
+      expect(h.events.ofType("approval.requested", owner.userId)).toHaveLength(1);
+      const done = await h.approvals.submitSignatures(owner.userId, r.approval_id, [owner.sign(after.signingRequests[0]!.hashHex)]);
+      expect(done).toMatchObject({ status: "succeeded", result: { status: "succeeded" } });
+      expect(tc.chain.trustlineOf(address, "USDC")!.balance).toBeGreaterThan(approvedFloor);
+    } finally {
+      stopPool();
+      tc.useSoroswap({});
+    }
   });
 });
 

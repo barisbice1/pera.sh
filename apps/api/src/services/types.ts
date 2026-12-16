@@ -113,13 +113,18 @@ export interface ApprovalsService {
    * POST /v1/approvals/:id/prepare (plan 5.5): rebuilds what went stale, compares with the card,
    * re-evaluates under the user's spend lock with current usage, reserves, and returns the signing
    * requests of the current step (status awaiting_signature). One awaiting_signature card per wallet.
+   * A card whose operation is already decided is refused (approval_state) without building anything.
+   * A build that leaves no time to sign (signing deadline not in the future) is made once more; if that
+   * one leaves none either, the card goes back to pending: signing_window_passed.
    */
   prepare(userId: string, id: string): Promise<PrepareResult>;
   /**
    * POST /v1/approvals/:id/signatures: one signature per pending request, in order (base64 or hex,
-   * 64 bytes). Verified against the owner's key; then the step submits. Multi-step tools return
-   * status awaiting_signature with the next step's requests (`next`), or pending if the next step
-   * must be prepared again.
+   * 64 bytes). Deliveries to one approval run one at a time; each is verified against the owner's key
+   * over the request parked now (a signature for a request the step moved past → approval_state);
+   * then the step submits. Multi-step tools return status awaiting_signature with the next step's
+   * requests (`next`), or pending if the next step must be prepared again (also when its fresh quote
+   * is below the card's floor: the card shows the new floor).
    */
   submitSignatures(userId: string, id: string, signatures: string[]): Promise<ApprovalView & { next: boolean }>;
   /** POST /v1/approvals/:id/reject: pending | awaiting_signature → rejected; reservation released. */
@@ -130,14 +135,25 @@ export interface ApprovalsService {
   // Jobs (jobs/index.ts schedules them).
   /**
    * Startup, before requests: preparing | awaiting_signature → pending (in-memory signing sessions are
-   * gone); submitting cards are settled by looking their transaction up; received and running operations
-   * with a signed transaction are looked up on chain, those without one fail as "interrupted" with
-   * nothing spent. A transaction found on chain goes through the tool's landed() hook.
+   * gone); a submitting card is settled by its step's recorded outcome, else by looking its transaction
+   * up (a landed last step finishes the call; an earlier one reopens the card at the next step);
+   * received and running operations are settled by their last recorded outcome, else their signed
+   * transaction is looked up on chain, and those without one fail as "interrupted" with nothing spent.
+   * A transaction found on chain goes through the tool's landed() hook.
    */
   reconcile(): Promise<void>;
-  /** Cards past expires_at → expired; steps past their signing window → pending (prepared again); reservations released. Returns how many changed. */
+  /**
+   * Cards past expires_at → expired; steps past their signing window → pending (prepared again);
+   * reservations released; cards submitting for 2 min with no run of this process on them → settled
+   * as reconcile() does. Returns how many changed.
+   */
   expire(): Promise<number>;
-  /** Unknown outcomes: hash found on chain → settled/succeeded (through the tool's landed() hook); maxTime passed and not found → released/failed (plan 5.2). */
+  /**
+   * Unknown outcomes (plan 5.2): hash found on chain → settled/succeeded (through the tool's landed()
+   * hook), or failed with the owner's fee settled and the rest released; not found → released/failed
+   * once maxTime is NOT_FOUND_GRACE_MS behind (RPC lag), waiting until then. Unsent artefacts that are
+   * no transaction stay spent (settled) past validUntil.
+   */
   resolveUnknown(): Promise<number>;
 }
 

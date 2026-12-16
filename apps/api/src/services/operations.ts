@@ -28,6 +28,7 @@ import {
   runStep,
   saveState,
   stepEffects,
+  unknownMessage,
   unknownResult,
   type ToolDef,
 } from "./pipeline";
@@ -83,10 +84,22 @@ export function createOperationsService(
     return result;
   }
 
+  /**
+   * An unexpected error after steps reached the network (or may have: an unknown outcome whose record
+   * failed) says so, with their hashes in the result: the call must not be retried as a whole.
+   */
+  function cutOffError(e: unknown, outcomes: readonly StepOutcome[]): { code: string; message: string } {
+    const error = publicError(e);
+    const reached = isPeraError(e) ? 0 : outcomes.filter((o) => o.status !== "failed").length;
+    if (reached === 0) return error;
+    const steps = reached === 1 ? "1 step" : `${reached} steps`;
+    return { ...error, message: `${error.message} ${steps} had already reached the network, or may have (see tx_hashes): do not retry this call.` };
+  }
+
   /** Any error after the operations row exists: a failed result (PeraError code and message), never a throw. */
   async function fail(op: Operation, state: OperationState, e: unknown): Promise<ToolResult> {
     if (!isPeraError(e)) ctx.log.error({ operationId: op.id, tool: op.tool, err: errorMessage(e) }, "tool call failed");
-    const result = failedResult(op, publicError(e), state.outcomes);
+    const result = failedResult(op, cutOffError(e, state.outcomes), state.outcomes);
     try {
       await releaseReserved(ctx, op);
       const updated = await patchOperation(ctx, op, { status: "failed", result }, ["received", "running"]);
@@ -258,7 +271,7 @@ export function createOperationsService(
         outcome = run.outcome;
       }
       if (outcome.status === "unknown") {
-        const result = unknownResult(call.op, call.state.outcomes);
+        const result = unknownResult(call.op, call.state.outcomes, null, unknownMessage(call.state.outcomes));
         await patchOperation(ctx, call.op, { status: "unknown", result });
         return result;
       }

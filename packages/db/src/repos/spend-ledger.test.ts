@@ -12,6 +12,7 @@ import {
   releaseSpend,
   reserveSpend,
   rollingUsage,
+  settlePartAndRelease,
   settleSpend,
   SPEND_WINDOW_MS,
   usageSince,
@@ -105,12 +106,50 @@ describe("spend ledger", () => {
     expect(await usageSince(db, user.id, T0)).toEqual({ [USDC.sac]: "1" });
   });
 
+  it("settles part of an asset's entries, splitting the one that straddles, and releases the rest at once", async () => {
+    const { user } = await seedUser(db);
+    const { op } = await reserved(user.id, [{ asset: XLM_SAC, amount: 10_000_100n }, { asset: USDC.sac, amount: 5n }], T0);
+    await db.transaction((tx) => reserveSpend(tx, { userId: user.id, operationId: op.id, rows: [{ asset: XLM_SAC, amount: 300n }], now: at(1) }));
+    const changed = await settlePartAndRelease(db, { userId: user.id, operationId: op.id, asset: XLM_SAC, amount: 150n, now: at(2) });
+    expect(changed).toHaveLength(4);
+    const rows = (await listSpendByOperation(db, user.id, op.id)).map((e) => ({ asset: e.asset, amount: e.amount, state: e.state, createdAt: e.createdAt, updatedAt: e.updatedAt }));
+    expect(rows).toHaveLength(4);
+    // The oldest XLM entry holds the settled part; its remainder keeps the reservation's time.
+    expect(rows).toEqual(
+      expect.arrayContaining([
+        { asset: XLM_SAC, amount: "150", state: "settled", createdAt: T0.toISOString(), updatedAt: at(2).toISOString() },
+        { asset: XLM_SAC, amount: "9999950", state: "released", createdAt: T0.toISOString(), updatedAt: at(2).toISOString() },
+        { asset: USDC.sac, amount: "5", state: "released", createdAt: T0.toISOString(), updatedAt: at(2).toISOString() },
+        { asset: XLM_SAC, amount: "300", state: "released", createdAt: at(1).toISOString(), updatedAt: at(2).toISOString() },
+      ]),
+    );
+    expect(await usageSince(db, user.id, T0)).toEqual({ [XLM_SAC]: "150" });
+    // Nothing is left in the from states: a second call changes nothing.
+    expect(await settlePartAndRelease(db, { userId: user.id, operationId: op.id, asset: XLM_SAC, amount: 150n })).toEqual([]);
+  });
+
+  it("settles whole entries when the amount covers them, never more than they hold, and only from the given states", async () => {
+    const { user } = await seedUser(db);
+    const { op } = await reserved(user.id, [{ asset: XLM_SAC, amount: 100n }]);
+    await markSpendUnknown(db, { userId: user.id, operationId: op.id, validUntil: at(60_000) });
+    expect(await settlePartAndRelease(db, { userId: user.id, operationId: op.id, asset: XLM_SAC, amount: 500n })).toEqual([]);
+    expect(await settlePartAndRelease(db, { userId: user.id, operationId: op.id, asset: XLM_SAC, amount: 500n, from: ["unknown", "reserved"] })).toMatchObject([
+      { amount: "100", state: "settled", validUntil: at(60_000).toISOString() },
+    ]);
+    expect((await listSpendByOperation(db, user.id, op.id)).map((e) => [e.amount, e.state])).toEqual([["100", "settled"]]);
+
+    const { op: none } = await reserved(user.id, [{ asset: XLM_SAC, amount: 100n }]);
+    expect(await settlePartAndRelease(db, { userId: user.id, operationId: none.id, asset: XLM_SAC, amount: 0n })).toMatchObject([{ amount: "100", state: "released" }]);
+    await expect(settlePartAndRelease(db, { userId: user.id, operationId: none.id, asset: XLM_SAC, amount: -1n })).rejects.toMatchObject({ code: "invalid_amount" });
+  });
+
   it("never touches another user's entries", async () => {
     const { user } = await seedUser(db);
     const { user: other } = await seedUser(db);
     const { op } = await reserved(user.id, [{ asset: USDC.sac, amount: 11n }]);
     expect(await releaseSpend(db, { userId: other.id, operationId: op.id })).toEqual([]);
     expect(await settleSpend(db, { userId: other.id, operationId: op.id })).toEqual([]);
+    expect(await settlePartAndRelease(db, { userId: other.id, operationId: op.id, asset: USDC.sac, amount: 1n })).toEqual([]);
     expect(await listSpendByOperation(db, other.id, op.id)).toEqual([]);
     expect(await usageSince(db, other.id, T0)).toEqual({});
     expect(sqlState(await rejection(db.transaction((tx) => reserveSpend(tx, { userId: other.id, operationId: op.id, rows: [{ asset: USDC.sac, amount: 1n }] }))))).toBe(
