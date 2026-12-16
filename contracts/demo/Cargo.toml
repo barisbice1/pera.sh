@@ -1,0 +1,28 @@
+[package]
+name = "pera-demo"
+version = "0.1.0"
+edition = "2021"
+description = "pera's demo Soroban contract for the write tool: ping(note) moves nothing, tip(from, amount) moves USDC to the contract."
+publish = false
+
+[lib]
+crate-type = ["lib", "cdylib"]
+doctest = false
+
+# Not compiled yet: no Rust toolchain where this was written. "22.0.0" resolves to the newest 22.x.
+[dependencies]
+soroban-sdk = "22.0.0"
+
+[dev-dependencies]
+soroban-sdk = { version = "22.0.0", features = ["testutils"] }
+
+# The usual Soroban release profile: small Wasm, overflow checks kept.
+[profile.release]
+opt-level = "z"
+overflow-checks = true
+debug = 0
+strip = "symbols"
+debug-assertions = false
+panic = "abort"
+codegen-units = 1
+lto = true

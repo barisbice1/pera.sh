@@ -12,3 +12,6 @@ tests/cannot-do/out/
 .vite/
 evidence/tmp/
 *.tsbuildinfo
+# Local stellar-cli config: stellar-cli 22.x and 23.0.0 write identities (secret keys) here.
+.stellar/
+.soroban/

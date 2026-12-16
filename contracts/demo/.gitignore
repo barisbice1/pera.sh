@@ -1,0 +1,7 @@
+# Build output.
+/target/
+# Ledger snapshots soroban-sdk writes on every test run.
+/test_snapshots/
+# Local stellar-cli config: older versions keep identities (secret keys) here. Never commit it.
+/.stellar/
+/.soroban/
