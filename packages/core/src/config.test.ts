@@ -6,7 +6,7 @@ import { z } from "zod";
 import { csv, loadDotEnv, optionalEnv, parseEnvWith } from "./config";
 import { isPeraError } from "./errors";
 
-const KEYS = ["PERA_TEST_A", "PERA_TEST_B", "PERA_TEST_EMPTY"];
+const KEYS = ["PERA_TEST_A", "PERA_TEST_B", "PERA_TEST_EMPTY", "RELAYER_TEST_KEY"];
 
 afterEach(() => {
   for (const k of KEYS) delete process.env[k];
@@ -25,6 +25,18 @@ describe("loadDotEnv", () => {
 
   it("ignores a missing file", () => {
     expect(() => loadDotEnv("/nonexistent/.env")).not.toThrow();
+  });
+
+  it("leaves out the keys `skip` accepts (the API skips the relayer's RELAYER_ keys)", () => {
+    const dir = mkdtempSync(path.join(tmpdir(), "pera-env-"));
+    const file = path.join(dir, ".env");
+    writeFileSync(file, "PERA_TEST_A=from-file\nRELAYER_TEST_KEY=0xgas-key\n");
+    loadDotEnv(file, { skip: (key) => key.startsWith("RELAYER_") });
+    expect(process.env.PERA_TEST_A).toBe("from-file");
+    expect(process.env.RELAYER_TEST_KEY).toBeUndefined();
+    // Without a filter the same file fills it.
+    loadDotEnv(file);
+    expect(process.env.RELAYER_TEST_KEY).toBe("0xgas-key");
   });
 });
 

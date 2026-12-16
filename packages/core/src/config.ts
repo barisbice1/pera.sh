@@ -27,12 +27,14 @@ export function repoRoot(): string {
 
 /**
  * Loads KEY=VALUE pairs from `<repo>/.env` (or `file`) into process.env. Variables already present
- * in the environment win, so deploy-time configuration (Dokploy) overrides the file.
+ * in the environment win, so deploy-time configuration (Dokploy) overrides the file. Keys `skip`
+ * accepts are left out: one shared .env also holds other processes' secrets (the relayer's gas key).
  */
-export function loadDotEnv(file: string = path.join(repoRoot(), ".env")): void {
+export function loadDotEnv(file: string = path.join(repoRoot(), ".env"), opts: { skip?: (key: string) => boolean } = {}): void {
   if (!existsSync(file)) return;
   const parsed = parseEnv(readFileSync(file, "utf8")) as Record<string, string>;
   for (const [key, value] of Object.entries(parsed)) {
+    if (opts.skip?.(key)) continue;
     if (process.env[key] === undefined) process.env[key] = value;
   }
 }

@@ -48,9 +48,10 @@ export function hashAgentToken(token: string): string {
 
 /**
  * Mints `pat_` + 32 random bytes (base64url). The secret is returned once and never stored; only its hash
- * is kept. The field is named `secret` so the logger's `*.secret` redaction covers it. `expiresAt` null
- * means no expiry. The user's active tokens are counted under a per-user lock: at `maxActive` (default
- * MAX_ACTIVE_AGENT_TOKENS; null skips the limit) it throws PeraError("too_many_agent_tokens").
+ * is kept. The field is named `secret` so the logger's redaction covers it (at the top level and up to
+ * two levels down). `expiresAt` null means no expiry. The user's active tokens are counted under a
+ * per-user lock: at `maxActive` (default MAX_ACTIVE_AGENT_TOKENS; null skips the limit) it throws
+ * PeraError("too_many_agent_tokens").
  */
 export async function createAgentToken(
   db: DbOrTx,

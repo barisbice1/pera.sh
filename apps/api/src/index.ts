@@ -170,7 +170,9 @@ export function exitOnSignals(api: Pick<RunningApi, "ctx" | "stop">, opts: Shutd
 
 /** The process: env → API → exit on SIGTERM / SIGINT. */
 export async function main(): Promise<void> {
-  loadDotEnv();
+  // A shared local .env also holds the relayer's gas key, database URL and Base Sepolia RPC URL (which
+  // may carry a provider key): the API uses none of them, so they stay out of this process.
+  loadDotEnv(undefined, { skip: (key) => key.startsWith("RELAYER_") || key === "BASE_SEPOLIA_RPC_URL" });
   const env = parseApiEnv();
   const api = await startApi(env);
   exitOnSignals(api);
