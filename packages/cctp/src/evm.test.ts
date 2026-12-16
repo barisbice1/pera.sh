@@ -1,9 +1,17 @@
 import { BASE_SEPOLIA } from "@pera/core/constants";
-import { custom, decodeFunctionData, encodeAbiParameters, encodeErrorResult, parseAbi, toFunctionSelector, type Hex } from "viem";
+import { custom, decodeFunctionData, encodeAbiParameters, encodeErrorResult, HttpRequestError, parseAbi, toFunctionSelector, type Hex } from "viem";
 import { toAccount } from "viem/accounts";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { plainBurn } from "../fixtures/load";
 import { createBaseMinter, MESSAGE_TRANSMITTER_V2_ABI } from "./evm";
+
+// pino writes straight to fd 1, so capture what the minter hands its logger instead.
+const logged = vi.hoisted(() => [] as { level: string; obj: Record<string, unknown>; msg: string }[]);
+vi.mock("@pera/core", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("@pera/core")>();
+  const at = (level: string) => (obj: Record<string, unknown>, msg: string) => void logged.push({ level, obj, msg });
+  return { ...actual, childLogger: () => ({ debug: at("debug"), info: at("info"), warn: at("warn"), error: at("error") }) };
+});
 
 const recorded = plainBurn().response.messages[0]!;
 const MESSAGE = recorded.message as Hex;
@@ -182,6 +190,73 @@ describe("createBaseMinter", () => {
   it("reports reverted and pending receipts", async () => {
     expect((await mockChain({ receipt: "reverted" }).minter.receiveMessage(MESSAGE, ATTESTATION)).status).toBe("reverted");
     expect(await mockChain({ receipt: "never" }).minter.receiveMessage(MESSAGE, ATTESTATION)).toEqual({ txHash: TX_HASH, status: "pending" });
+  });
+
+  it("hands onBroadcast the hash right after the send and waits for the receipt only once it is done", async () => {
+    const chain = mockChain({ receipt: "never" });
+    const recorded: Hex[] = [];
+    const seen: string[][] = [];
+    const result = await chain.minter.receiveMessage(MESSAGE, ATTESTATION, async (txHash) => {
+      seen.push(chain.methods());
+      await new Promise((r) => setTimeout(r, 20));
+      seen.push(chain.methods());
+      recorded.push(txHash);
+    });
+    // The receipt never arrived, and the hash was recorded all the same.
+    expect(result).toEqual({ txHash: TX_HASH, status: "pending" });
+    expect(recorded).toEqual([TX_HASH]);
+    expect(seen[0]!.at(-1)).toBe("eth_sendRawTransaction");
+    // Nothing was read while the hook ran; the receipt wait came after it.
+    expect(seen[1]).toEqual(seen[0]);
+    expect(chain.methods().length).toBeGreaterThan(seen[1]!.length);
+  });
+
+  it("logs an onBroadcast that throws by its short message only and still returns the mint", async () => {
+    logged.length = 0;
+    // viem's full message for this error lists the URL, which may carry an API key.
+    const failure = new HttpRequestError({ url: "https://rpc.example/v2/rpc-api-key", details: "connection refused" });
+    expect(failure.message).toContain("rpc-api-key");
+    const sync = mockChain({ receipt: "success" });
+    expect(
+      await sync.minter.receiveMessage(MESSAGE, ATTESTATION, () => {
+        throw failure;
+      }),
+    ).toEqual({ txHash: TX_HASH, status: "success" });
+    const rejecting = mockChain({ receipt: "never" });
+    expect(await rejecting.minter.receiveMessage(MESSAGE, ATTESTATION, async () => Promise.reject(new Error("database is down")))).toEqual({
+      txHash: TX_HASH,
+      status: "pending",
+    });
+    expect(logged.filter((l) => l.level === "warn" && l.msg === "onBroadcast failed; the mint was sent").map((l) => l.obj)).toEqual([
+      { txHash: TX_HASH, nonce: NONCE, err: "HTTP request failed." },
+      { txHash: TX_HASH, nonce: NONCE, err: "database is down" },
+    ]);
+    const all = JSON.stringify(logged);
+    expect(all).not.toContain("rpc-api-key");
+    expect(all).not.toContain("sepolia.base.org");
+  });
+
+  it("runs onBroadcast under the gas account's send lock: the next send waits for it", async () => {
+    const chain = mockChain({ receipt: "success" });
+    const count = (method: string) => chain.methods().filter((m) => m === method).length;
+    let release!: () => void;
+    const held = new Promise<void>((r) => (release = r));
+    let entered = false;
+    const first = chain.minter.receiveMessage(MESSAGE, ATTESTATION, async () => {
+      entered = true;
+      await held;
+    });
+    const second = chain.minter.receiveMessage(MESSAGE, ATTESTATION);
+    const deadline = Date.now() + 2_000;
+    while (!entered && Date.now() < deadline) await new Promise((r) => setTimeout(r, 2));
+    expect(entered).toBe(true);
+    await new Promise((r) => setTimeout(r, 20));
+    // The second call has not even simulated while the first one's hook runs.
+    expect([count("eth_call"), count("eth_sendRawTransaction")]).toEqual([1, 1]);
+    release();
+    expect(await first).toEqual({ txHash: TX_HASH, status: "success" });
+    expect(await second).toEqual({ txHash: TX_HASH, status: "success" });
+    expect([count("eth_call"), count("eth_sendRawTransaction")]).toEqual([2, 2]);
   });
 
   it("reads where a sent transaction stands: receipt first, then the node's pool", async () => {

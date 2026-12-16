@@ -6,18 +6,23 @@
  * hash. @pera/cctp relayBurn does those checks, never sends a mint for a used nonce and never sends
  * a copy while the last one is pending; this module schedules it and writes the outcome.
  *
- * A transfer is failed only when, as far as this process can tell, its mint cannot have landed: a
- * used nonce (or one that cannot be read) and a mint this process sent that is still pending keep it
- * burned. Checks on a mint in flight or on a mint hash Iris has not reported yet are not attempts.
+ * A transfer is failed only when, as far as the relayer can tell, its mint cannot have landed: a used
+ * nonce (or one that cannot be read) and a sent mint that is still pending keep it burned. Checks on
+ * a mint in flight or on a mint hash Iris has not reported yet are not attempts.
  *
- * The outcome state lives in the row (status, attempts, updated_at, nonce, message, attestation), so
- * a restart resumes where the last process stopped: a mint that went out before the restart shows up
- * as a used nonce. In memory only: the receiveMessage hashes sent per row (a copy is taken as the
- * mint only when its receipt is a success) and the number of progress checks, which stretches the
- * polling interval like attempts do. A restart forgets both: a second copy may go out while the first
- * is pending (only one lands; a copy that reverts is never taken as the mint), and a mint from before
- * the restart that is still pending does not keep a row at its attempt limit; only a used nonce (or
- * one that cannot be read) does.
+ * The state lives in the row, so a restart resumes where the last process stopped: status, attempts,
+ * updated_at, what Iris attested (nonce, message, attestation) and mint_txs_sent, the receiveMessage
+ * hashes sent for the row. A hash is written as soon as its transaction is broadcast, before the receipt
+ * wait (up to 60 s), so a crash during that wait keeps it. After a restart the relayer therefore sends
+ * no copy while a mint from before the restart is pending, keeps a row at its attempt limit burned
+ * while such a mint is pending, and takes it as the mint once its receipt is a success (a copy that
+ * reverts is never taken as the mint).
+ *
+ * What a restart still loses: a hash not yet in the row, because its write failed (memory keeps it for
+ * this process and the next tick writes it again) or the process stopped between the broadcast and the
+ * write. A second copy may then go out while the first is pending; only one lands. And the number of
+ * progress checks, which stretches the polling interval like attempts do: it lives in memory only, so
+ * after a restart a row with a mint in flight is polled at the short interval again.
  */
 import { CCTP } from "@pera/core/constants";
 import { errorMessage, isPeraError } from "@pera/core/errors";
@@ -31,7 +36,7 @@ import {
   type MintTxStatus,
   type RelayOutcome,
 } from "@pera/cctp";
-import { listBurnedTransfers, markTransferFailed, markTransferMinted, recordTransferAttempt, type BridgeTransfer, type DbOrTx } from "@pera/db";
+import { listBurnedTransfers, markTransferFailed, markTransferMinted, recordMintSent, recordTransferAttempt, type BridgeTransfer, type DbOrTx } from "@pera/db";
 import type { Hex } from "viem";
 
 /** The logger calls the relayer makes (pino's Logger fits). Fields never carry the key or a database URL. */
@@ -59,7 +64,8 @@ export interface RelayerOptions {
   /**
    * Attempts after which a transfer is given up as failed (default 60: about 7 hours with the defaults).
    * Checks on a mint in flight or on a mint hash not reported yet are not attempts, and a transfer is
-   * not given up while its nonce reads as used (or cannot be read) or a mint this process sent is pending.
+   * not given up while its nonce reads as used (or cannot be read) or a mint sent for it is pending,
+   * including one sent before a restart (the row keeps the hashes).
    */
   maxAttempts?: number;
   /** Warn when the gas account holds less than this, in wei (default 0.002 ETH). */
@@ -132,7 +138,7 @@ export function createRelayer(opts: RelayerOptions): Relayer {
   const { db, iris, minter, log } = opts;
   const now = opts.now ?? Date.now;
   const o = { ...DEFAULTS, ...definedOnly(opts) };
-  /** receiveMessage hashes sent per operation id, oldest first. */
+  /** receiveMessage hashes this process sent per operation id, oldest first, in lower case; persistSent copies them to the row. */
   const sent = new Map<string, Hex[]>();
   /** Progress checks per operation id: they stretch the polling interval like attempts, without being attempts. */
   const checks = new Map<string, number>();
@@ -147,9 +153,40 @@ export function createRelayer(opts: RelayerOptions): Relayer {
   const isDue = (row: BridgeTransfer) => Date.parse(row.updatedAt) + retryDelayMs(row.attempts + (checks.get(row.operationId) ?? 0), o) <= now();
 
   function remember(row: BridgeTransfer, txHash: Hex): void {
+    const hash = txHash.toLowerCase() as Hex;
     const hashes = sent.get(row.operationId) ?? [];
-    if (!hashes.includes(txHash)) hashes.push(txHash);
+    if (!hashes.includes(hash)) hashes.push(hash);
     sent.set(row.operationId, hashes);
+  }
+
+  /**
+   * The receiveMessage hashes known for the row, oldest first: those only the row holds (an earlier
+   * process sent them, so they are older), then this process's in the order it sent them.
+   */
+  function knownSent(row: BridgeTransfer): Hex[] {
+    const mine = sent.get(row.operationId) ?? [];
+    return [...(row.mintTxsSent as Hex[]).filter((h) => !mine.includes(h)), ...mine];
+  }
+
+  /**
+   * Writes this process's hashes that the row does not hold yet, oldest first. It stops at the first
+   * failure, so the row keeps the send order; memory still has the hash and the next tick writes it.
+   * inRow: the hashes the row holds, updated as writes succeed. Never throws.
+   */
+  async function persistSent(row: BridgeTransfer, inRow: Set<string>): Promise<void> {
+    for (const txHash of sent.get(row.operationId) ?? []) {
+      if (inRow.has(txHash)) continue;
+      let updated: BridgeTransfer | null;
+      try {
+        updated = await recordMintSent(db, { ...ids(row), txHash });
+      } catch (err) {
+        log.error({ operationId: row.operationId, txHash, err: describe(err) }, "could not record a sent mint; memory keeps it and the next tick writes it again");
+        return;
+      }
+      // No longer burned: settled meanwhile, so the hash is not needed any more.
+      if (updated === null) return;
+      for (const h of updated.mintTxsSent) inRow.add(h);
+    }
   }
 
   function forget(row: BridgeTransfer): void {
@@ -212,10 +249,11 @@ export function createRelayer(opts: RelayerOptions): Relayer {
   /**
    * Out of attempts: failed only when the mint cannot have landed or still land. A used nonce makes the
    * row minted (with a sent mint whose receipt is a success) or leaves it waiting for Iris's hash; a
-   * sent mint still pending keeps it waiting; a read that fails leaves it for the next tick.
+   * sent mint still pending keeps it waiting; a read that fails leaves it for the next tick. Sent mints
+   * are the row's and this process's, so one sent before a restart counts too.
    */
   async function outOfAttempts(row: BridgeTransfer, attempts: number, error: string, attested: AttestedBurn | null): Promise<RowResult> {
-    const mine = sent.get(row.operationId) ?? [];
+    const sentTxs = knownSent(row);
     const keep = (reason: string): RowResult => {
       log.warn({ operationId: row.operationId, attempts, error, reason }, "bridge transfer out of attempts, but its mint may have landed: not given up");
       return "pending";
@@ -228,11 +266,11 @@ export function createRelayer(opts: RelayerOptions): Relayer {
         return keep(`usedNonces could not be read: ${describe(err)}`);
       }
       if (used) {
-        const mintTx = await successfulMint(minter, mine);
+        const mintTx = await successfulMint(minter, sentTxs);
         return mintTx === null ? noteProgress(row, WAITING_FOR_IRIS, attested) : markMinted(row, mintTx, attested, true);
       }
     }
-    const last = mine.at(-1);
+    const last = sentTxs.at(-1);
     if (last !== undefined) {
       let status: MintTxStatus;
       try {
@@ -264,14 +302,15 @@ export function createRelayer(opts: RelayerOptions): Relayer {
       case "in_flight":
         return noteProgress(row, stillPending(outcome.txHash), outcome.attested);
       case "minted":
-        // The nonce is used (a mint sent before a restart, a copy that lost the race, someone else's) but
-        // no hash is known yet: Iris reports it shortly. Never given up: the USDC has arrived.
+        // The nonce is used (a mint whose hash a restart lost, a copy that lost the race, someone else's)
+        // but no hash is known yet: Iris reports it shortly. Never given up: the USDC has arrived.
         if (outcome.txHash === null) return noteProgress(row, WAITING_FOR_IRIS, outcome.attested);
         return markMinted(row, outcome.txHash, outcome.attested, outcome.alreadyUsed);
     }
   }
 
-  async function relayOne(row: BridgeTransfer): Promise<RowResult> {
+  /** inRow: the sent hashes the row holds (persistSent). */
+  async function relayOne(row: BridgeTransfer, inRow: Set<string>): Promise<RowResult> {
     if (row.burnTx === null || row.mintRecipient === null || row.destDomain !== CCTP.baseSepoliaDomain) {
       return giveUp(row, `not a burn to Base Sepolia (dest_domain ${row.destDomain ?? "missing"}): the relayer mints only on domain ${CCTP.baseSepoliaDomain}`, null);
     }
@@ -284,9 +323,13 @@ export function createRelayer(opts: RelayerOptions): Relayer {
         burnTxHash: row.burnTx,
         expect: { destinationDomain: CCTP.baseSepoliaDomain, mintRecipient: row.mintRecipient, amountStroops: BigInt(row.amount) },
         saved: row,
-        sent: [...(sent.get(row.operationId) ?? [])],
+        sent: knownSent(row),
         onAttested: (attested) => (known = attested),
-        onSent: (txHash) => remember(row, txHash),
+        // Runs once the mint is broadcast, before the receipt wait: memory first, then the row.
+        onSent: async (txHash) => {
+          remember(row, txHash);
+          await persistSent(row, inRow);
+        },
       });
     } catch (err) {
       // Iris or Base Sepolia unreachable, a malformed message, a reverting simulation: try again later.
@@ -301,10 +344,13 @@ export function createRelayer(opts: RelayerOptions): Relayer {
     const report: TickReport = { burned: rows.length, tried: 0, minted: 0, failed: 0, pending: 0, errors: 0 };
     for (const row of rows) {
       if (stopping) break;
+      // A hash whose write failed on an earlier tick reaches the row now, whether or not the row is due.
+      const inRow = new Set(row.mintTxsSent);
+      await persistSent(row, inRow);
       if (!isDue(row)) continue;
       report.tried++;
       try {
-        report[await relayOne(row)]++;
+        report[await relayOne(row, inRow)]++;
       } catch (err) {
         report.errors++;
         log.error({ operationId: row.operationId, err: describe(err) }, "could not write a bridge transfer outcome");

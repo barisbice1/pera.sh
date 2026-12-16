@@ -158,7 +158,7 @@ The hash of these rules is what the owner signs into `pera.grant`. Changing any 
 |---|---|
 | **API** (process, host or database) | No MCP call is accepted, so nothing new is evaluated, asked or signed.<br>pera's authorization key is used only inside the API process, so no auto signature can happen.<br>Cards cannot be approved.<br>Artefacts already signed stay valid until their own expiry:<br>- transactions until `maxTime` (5 min in auto);<br>- authorization entries for at most 120 ledgers;<br>- SEP-53 messages forever. |
 | **API restart** | Before the API listens, `grants.expire()` ends grants whose expiry passed during the outage. Then `approvals.reconcile()` runs:<br>- `preparing` and `awaiting_signature` cards go back to `pending`, because signing sessions live in process memory;<br>- `submitting` cards settle by their recorded outcome or a chain lookup;<br>- `received` and `running` operations become `unknown` if a signature was handed out, `failed` (`interrupted`) if nothing was signed, or the outcome of a chain lookup.<br>If either step throws, the process exits. |
-| **Relayer** | It is a separate process. Burned rows wait in Postgres, and the relayer resumes from the row state. Anyone may mint in the meantime (section 7). |
+| **Relayer** | It is a separate process. Burned rows wait in Postgres, and the relayer resumes from the row state. That state includes the `receiveMessage` hashes it sent (`mint_txs_sent`, written right after the broadcast, before the receipt wait), so it sends no second copy while one from before the restart is pending. A hash is lost only if the relayer stops before writing it. Anyone may mint in the meantime (section 7). |
 | **Privy** | Nobody can sign, neither the owner (`signRawHash` runs in Privy) nor pera. Auto calls fail with `privy_failed` or `privy_unavailable`.<br>While Privy's JWKS cannot be fetched, identity tokens keep verifying with the last fetched keys, each until its own expiry. A key Privy rotated out stays accepted until a fetch succeeds.<br>`GET /v1/me` blanks only the signer section, so the kill switch stays reachable. The emergency page cannot work either, because it needs Privy. |
 | **Stellar RPC or Horizon** | Nothing can be built, simulated or submitted. A submission without an answer is `unknown`, and `approvals.resolveUnknown` settles it later. |
 
@@ -328,7 +328,7 @@ Messages that start with `pera:` (after leading whitespace, case-insensitive) ar
   - Spend, the pending-card count, policy versions and the one-live-grant rule are enforced in Postgres.
 - **The relayer's database role exists only on paper.** `packages/db/sql/relayer-role.sql` defines `pera_relayer`:
   - `SELECT` on `bridge_transfers`;
-  - `UPDATE` only on status, nonce, message, attestation, mint_tx, attempts, last_error and updated_at.
+  - `UPDATE` only on status, nonce, message, attestation, mint_tx, mint_txs_sent, attempts, last_error and updated_at.
 
   `migrate()` does not apply it. Until an operator does, `RELAYER_DATABASE_URL` may carry a full-access role.
 - **The bridge needs Postgres.** The relayer cannot read PGlite, which is embedded in the API process.

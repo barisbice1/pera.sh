@@ -98,7 +98,10 @@ async function lastSend(minter: Minter, sent: readonly Hex[], attested: Attested
  * - sent: receiveMessage hashes already sent for this burn, oldest first.
  * - onAttested: called with the attested burn as soon as it is known (saved or from Iris), so a
  *   caller can keep it when a later step throws.
- * - onSent: called with each hash receiveMessage returns, before the outcome; add it to `sent`.
+ * - onSent: called with the hash of each receiveMessage sent, as receiveMessage's onBroadcast: right
+ *   after the broadcast and before the receipt wait, so the caller can record it even if the process
+ *   stops during that wait. A promise it returns is awaited before the step goes on; a throw is logged
+ *   by the minter and does not fail the step. Add the hash to `sent`.
  * Nothing throws once a mint was sent.
  */
 export async function relayBurn(p: {
@@ -109,7 +112,7 @@ export async function relayBurn(p: {
   saved?: SavedAttestation | null;
   sent?: readonly Hex[];
   onAttested?: (attested: AttestedBurn) => void;
-  onSent?: (txHash: Hex) => void;
+  onSent?: (txHash: Hex) => void | Promise<void>;
 }): Promise<RelayOutcome> {
   const sent = p.sent ?? [];
   const saved = savedBurn(p.saved, p.expect);
@@ -149,15 +152,22 @@ export async function relayBurn(p: {
     if (held) return held;
   }
 
+  let broadcast = null as Hex | null;
+  const onBroadcast = async (txHash: Hex): Promise<void> => {
+    broadcast = txHash;
+    await p.onSent?.(txHash);
+  };
   let result: MintResult;
   try {
-    result = await p.minter.receiveMessage(m.message, m.attestation);
+    result = await p.minter.receiveMessage(m.message, m.attestation, onBroadcast);
   } catch (err) {
     // Someone minted between the usedNonces read and the simulation.
     if (isPeraError(err) && err.code === "cctp_nonce_used") return usedBefore();
     throw err;
   }
-  p.onSent?.(result.txHash);
+  // A minter that did not call onBroadcast: onSent still gets the hash before the outcome, and the
+  // mint is out, so a throw from it is not the step's error.
+  if (broadcast !== result.txHash) await onBroadcast(result.txHash).catch(() => undefined);
   if (result.status === "success") return { status: "minted", txHash: result.txHash, alreadyUsed: false, attested };
   if (result.status === "pending") return { status: "submitted", txHash: result.txHash, attested };
   // A copy reverts with "Nonce already used" when another mint landed first: a mint, not a failure.

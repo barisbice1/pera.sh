@@ -80,8 +80,13 @@ export interface BaseMinter {
   /** Lower-case address of the gas account. */
   address: EvmAddress;
   isNonceUsed(nonce: Hex): Promise<boolean>;
-  /** Simulates, then sends MessageTransmitterV2.receiveMessage; throws cctp_nonce_used if already minted. */
-  receiveMessage(message: Hex, attestation: Hex): Promise<MintResult>;
+  /**
+   * Simulates, then sends MessageTransmitterV2.receiveMessage; throws cctp_nonce_used if already minted.
+   * onBroadcast gets the hash as soon as the transaction is sent, before the receipt wait (up to
+   * receiptTimeoutMs), so a caller can record it even if the process stops during that wait. It runs
+   * under the same per-account send lock and is awaited; a throw is logged and never fails the mint.
+   */
+  receiveMessage(message: Hex, attestation: Hex, onBroadcast?: (txHash: Hex) => void | Promise<void>): Promise<MintResult>;
   /** Receipt, else the transaction; throws base_rpc_error when the node cannot be read. */
   transactionStatus(txHash: Hex): Promise<MintTxStatus>;
   /** Wei. */
@@ -128,7 +133,7 @@ export function createBaseMinter(opts: BaseMinterOptions): BaseMinter {
       }
     },
 
-    async receiveMessage(message, attestation) {
+    async receiveMessage(message, attestation, onBroadcast) {
       if (!isHexBytes(message)) throw new PeraError("cctp_message_malformed", "message must be 0x-prefixed hex");
       if (!isHexBytes(attestation) || ((attestation.length - 2) / 2) % SIGNATURE_BYTES !== 0) {
         throw new PeraError("cctp_attestation_malformed", "attestation must be one or more 65-byte signatures in hex");
@@ -170,6 +175,14 @@ export function createBaseMinter(opts: BaseMinterOptions): BaseMinter {
           });
         }
         log.info({ txHash, nonce }, "receiveMessage sent to Base Sepolia");
+        if (onBroadcast) {
+          try {
+            await onBroadcast(txHash);
+          } catch (err) {
+            // The mint is out whatever the caller's hook did, so it is reported, never turned into an error.
+            log.warn({ txHash, nonce, err: short(err) }, "onBroadcast failed; the mint was sent");
+          }
+        }
 
         try {
           const receipt = await publicClient.waitForTransactionReceipt({ hash: txHash, timeout: receiptTimeoutMs });

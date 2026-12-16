@@ -1,5 +1,5 @@
 import type { DbOrTx, Row } from "../client";
-import { all, amountParam, first, iso, isoOrNull, num, numOrNull, pageSize, str, strOrNull, timeParam } from "../rows";
+import { all, amountParam, first, iso, isoOrNull, num, numOrNull, pageSize, str, strOrNull, strs, timeParam } from "../rows";
 
 export const BRIDGE_TRANSFER_STATUSES = ["approved_only", "burned", "minted", "failed"] as const;
 export type BridgeTransferStatus = (typeof BRIDGE_TRANSFER_STATUSES)[number];
@@ -7,8 +7,8 @@ export type BridgeTransferStatus = (typeof BRIDGE_TRANSFER_STATUSES)[number];
 /**
  * A CCTP V2 transfer Stellar testnet → Base Sepolia (plan 5.4 bridge, 5.7). Opened as approved_only when
  * the USDC approve lands, burned after deposit_for_burn, then minted or failed by the relayer. The relayer
- * functions (listBurnedTransfers, recordTransferAttempt, markTransferMinted, markTransferFailed) touch
- * only this table and only the columns sql/relayer-role.sql lets the relayer update.
+ * functions (listBurnedTransfers, recordTransferAttempt, recordMintSent, markTransferMinted,
+ * markTransferFailed) touch only this table and only the columns sql/relayer-role.sql lets the relayer update.
  */
 export interface BridgeTransfer {
   operationId: string;
@@ -27,6 +27,11 @@ export interface BridgeTransfer {
   status: BridgeTransferStatus;
   /** Base Sepolia mint transaction hash. */
   mintTx: string | null;
+  /**
+   * The receiveMessage hashes the relayer sent for this transfer, oldest first, each written as soon as
+   * it was broadcast: a restarted relayer still knows a mint that is pending. Kept after the outcome.
+   */
+  mintTxsSent: string[];
   attempts: number;
   lastError: string | null;
   /** When the API published bridge.minted / the failure and updated the operation. */
@@ -48,6 +53,7 @@ const toTransfer = (r: Row): BridgeTransfer => ({
   attestation: strOrNull(r.attestation),
   status: str(r.status) as BridgeTransferStatus,
   mintTx: strOrNull(r.mint_tx),
+  mintTxsSent: strs(r.mint_txs_sent),
   attempts: num(r.attempts),
   lastError: strOrNull(r.last_error),
   notifiedAt: isoOrNull(r.notified_at),
@@ -130,6 +136,21 @@ export const recordTransferAttempt = async (
       timeParam(p.now ?? new Date()),
       p.countAttempt === false ? 0 : 1,
     ],
+    toTransfer,
+  );
+
+/**
+ * Relayer: adds a receiveMessage hash it broadcast to mint_txs_sent, once (a hash already there is left
+ * as it is). attempts and updated_at stay as they are: a send is neither an attempt nor a reason to
+ * move the backoff. Null unless the transfer is burned.
+ */
+export const recordMintSent = async (db: DbOrTx, p: { userId: string; operationId: string; txHash: string }): Promise<BridgeTransfer | null> =>
+  first(
+    db,
+    `update bridge_transfers
+       set mint_txs_sent = case when $3::text = any(mint_txs_sent) then mint_txs_sent else array_append(mint_txs_sent, $3::text) end
+     where operation_id = $1 and user_id = $2 and status = 'burned' returning *`,
+    [p.operationId, p.userId, p.txHash.toLowerCase()],
     toTransfer,
   );
 

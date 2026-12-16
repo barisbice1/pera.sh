@@ -152,7 +152,8 @@ describe("startRelayer", () => {
     expect(running.relayer.running).toBe(false);
 
     expect(await running.relayer.tick()).toMatchObject({ burned: 1, tried: 1, minted: 1, errors: 0 });
-    expect(await getBridgeTransfer(db, s.userId, s.operationId)).toMatchObject({ status: "minted", mintTx: MINT_TX });
+    // The real minter hands the hash over at the broadcast, and the relayer records it on the row.
+    expect(await getBridgeTransfer(db, s.userId, s.operationId)).toMatchObject({ status: "minted", mintTx: MINT_TX, mintTxsSent: [MINT_TX] });
     expect(iris.urls).toEqual([`${IRIS}/v2/messages/27?transactionHash=${s.burnTx}`]);
     // The mint was signed by the relayer's gas account, locally.
     expect(rpc.sentRaw).toHaveLength(1);

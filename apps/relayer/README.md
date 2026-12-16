@@ -43,9 +43,16 @@ only when the API runs on Postgres too.
 ### Database role
 
 Create the role once, after migrations, with `packages/db/sql/relayer-role.sql`. `pera_relayer` can
-read `bridge_transfers` and update only `status, nonce, message, attestation, mint_tx, attempts,
-last_error, updated_at`. It cannot read users, wallets, policies, grants, tokens, operations or events,
-and it cannot change the amount, the mint recipient, the domain or the burn hash (the API writes those).
+read `bridge_transfers` and update only `status, nonce, message, attestation, mint_tx, mint_txs_sent,
+attempts, last_error, updated_at`. It cannot read users, wallets, policies, grants, tokens, operations
+or events, and it cannot change the amount, the mint recipient, the domain or the burn hash (the API
+writes those).
+
+The relayer runs no migrations; the API does. Deploy the API first: before migration 0002 adds
+`mint_txs_sent` every tick fails ("relayer tick failed") until it lands. A role created before 0002
+also needs `grant update (mint_txs_sent) on bridge_transfers to pera_relayer;`. Without it each write
+of a sent mint is logged as an error and the relayer keeps the hashes in memory only, as described
+under Restarts.
 
 ## Running
 
@@ -63,15 +70,16 @@ Every `POLL_MS` the relayer reads up to 500 burned rows (oldest first, all users
 whose backoff has passed. For one row:
 
 1. When the row already holds an attested message that matches the burn: `usedNonces(nonce)` first, so
-   an Iris outage cannot hide a mint that landed, then the status of the last `receiveMessage` this
-   process sent for the row: while it is pending, no other copy goes out.
+   an Iris outage cannot hide a mint that landed, then the status of the last `receiveMessage` sent for
+   the row (`mint_txs_sent`, also one sent before a restart): while it is pending, no other copy goes out.
 2. Iris `GET /v2/messages/27?transactionHash=<burn hash>`.
 3. The attested message must be exactly the recorded burn: destination domain 6, the row's
    `mint_recipient` and amount, and pera's fixed values for the rest (source domain 27, Stellar
    TokenMessengerMinter, Base Sepolia TokenMessengerV2, USDC, zero destination caller, finality 2000,
    no hook data). More than one message in the burn transaction is refused too.
 4. `usedNonces(nonce)` on MessageTransmitterV2: a used nonce is never sent again.
-5. `receiveMessage(message, attestation)` from the gas account.
+5. `receiveMessage(message, attestation)` from the gas account. Its hash is appended to
+   `mint_txs_sent` as soon as the transaction is broadcast, before the receipt wait (up to 60 s).
 
 The checks and the mint are `@pera/cctp` (`relayBurn`, `createBaseMinter`). This app schedules them and
 writes the outcome:
@@ -90,9 +98,10 @@ writes the outcome:
 
 `mint_tx` is a hash Iris reports or one whose receipt is a success, never a copy that reverted or is
 still pending. Before giving up, the relayer reads `usedNonces` (when the nonce is known) and the
-status of the last mint it sent: a used nonce makes the row minted or leaves it waiting for the hash,
-a pending mint keeps it waiting, and a read that fails leaves it for the next tick. A mint stuck in
-the node's pool therefore keeps the row burned until it lands or leaves the pool.
+status of the last mint sent for the row, also one sent before a restart: a used nonce makes the row
+minted (with a sent mint whose receipt is a success) or leaves it waiting for the hash, a pending mint
+keeps it waiting, and a read that fails leaves it for the next tick. A mint stuck in the node's pool
+therefore keeps the row burned until it lands or leaves the pool.
 
 Backoff: the first 12 attempts follow the poll interval (one minute at 5 s), then the wait doubles up
 to 10 minutes. Checks on a mint in flight or on a mint hash not reported yet stretch the wait the same
@@ -106,16 +115,24 @@ operation, records the mint in `chain_txs` and sends `bridge.minted` to the owne
 
 ## Restarts
 
-The outcome state lives in the row (`status`, `attempts`, `updated_at`, Iris fields), so a restarted
-relayer continues where the last one stopped, with the backoff of its attempts. A mint sent just before
-a restart shows up as a used nonce and is recorded with the hash Iris reports.
+The state lives in the row (`status`, `attempts`, `updated_at`, the Iris fields and `mint_txs_sent`),
+so a restarted relayer continues where the last one stopped, with the backoff of its attempts. Because
+each `receiveMessage` hash is written as soon as it is broadcast, a crash during the receipt wait
+keeps it. After a restart the relayer sends no copy while a mint from before the restart is pending,
+keeps a row at its attempt limit burned while such a mint is pending, and records it as the mint once
+its receipt is a success. A mint that already landed shows up as a used nonce too.
 
-Two things live in memory only: the `receiveMessage` hashes sent per row and the count of progress
-checks. After a restart a row with a mint in flight is checked at once. If that mint is still pending,
-the new process does not know it and may send a second copy; the contract accepts only one, the copy
-reverts, and it is never recorded as the mint. For the same reason the pending check before giving up
-does not cover a mint sent by the previous process: such a row is kept only while its nonce reads as
-used (or cannot be read).
+What a restart can still lose:
+
+- A hash that is not in the row yet: its write failed (the process keeps it in memory and writes it
+  again at the start of the next tick) or the process stopped between the broadcast and the write.
+  Then a second copy may go out while the first is pending; the contract accepts only one, the copy
+  reverts, and it is never recorded as the mint.
+- The count of progress checks, which lives in memory only: after a restart a row with a mint in
+  flight is checked at the short interval again.
+
+The order of the hashes assumes one relayer process at a time; do not run two side by side, also not
+during a deploy.
 
 ## Gas
 

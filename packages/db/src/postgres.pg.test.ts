@@ -15,6 +15,7 @@ import { reserveSpend, rollingUsage, settleSpend, SPEND_WINDOW_MS, usageSince, w
 import { bootstrapUser, ensureWallet } from "./repos/users";
 import { insertEvent, listEvents } from "./repos/events";
 import { createAgentToken, findAgentTokenBySecret, listAgentTokens, listAgentTokensByIds, revokeAgentToken } from "./repos/agent-tokens";
+import { createApprovedOnlyTransfer, getBridgeTransfer, markTransferBurned, recordMintSent } from "./repos/bridge-transfers";
 import { constraintName, jsonParam, sqlState } from "./rows";
 
 const url = process.env.TEST_DATABASE_URL;
@@ -135,6 +136,19 @@ describe.skipIf(!url)("Postgres via postgres.js (TEST_DATABASE_URL)", () => {
     expect((await getCurrentGrant(db, user.id))?.status).toBe("recorded");
   });
 
+  it("records a sent mint once when the same hash is written from concurrent connections", async () => {
+    const { user } = await seedUser(db);
+    const op = await seedOperation(db, { userId: user.id, tool: "bridge", request: { amount: "1" } });
+    await createApprovedOnlyTransfer(db, { userId: user.id, operationId: op.id, amount: 10_000_000n, approveTx: "a".repeat(64) });
+    await markTransferBurned(db, { userId: user.id, operationId: op.id, burnTx: "b".repeat(64), mintRecipient: `0x${"0".repeat(24)}${"ab".repeat(20)}`, destDomain: 6 });
+    const tx1 = `0x${"01".repeat(32)}`;
+    const tx2 = `0x${"02".repeat(32)}`;
+    const results = await Promise.all(Array.from({ length: 6 }, () => recordMintSent(db, { userId: user.id, operationId: op.id, txHash: tx1 })));
+    expect(results.every((r) => r !== null)).toBe(true);
+    expect((await recordMintSent(db, { userId: user.id, operationId: op.id, txHash: tx2 }))?.mintTxsSent).toEqual([tx1, tx2]);
+    expect((await getBridgeTransfer(db, user.id, op.id))?.mintTxsSent).toEqual([tx1, tx2]);
+  });
+
   it("creates one operation for concurrent repeats of a client_request_id", async () => {
     const { user } = await seedUser(db);
     const { token } = await seedAgentToken(db, user.id);
@@ -148,6 +162,9 @@ describe.skipIf(!url)("Postgres via postgres.js (TEST_DATABASE_URL)", () => {
   describe("driver parity", () => {
     it("round-trips jsonb, timestamps, i128 amounts and arrays", async () => {
       const { user } = await seedUser(db);
+      // text[] comes back as a string array (postgres.js parses the array types it fetches on connect).
+      const [arrays] = await db.query<{ empty: unknown; two: unknown }>("select '{}'::text[] as empty, array['a', 'b,c']::text[] as two");
+      expect(arrays).toEqual({ empty: [], two: ["a", "b,c"] });
       const ts = new Date("2026-12-13T10:00:00.123Z");
       const payload = { nested: { list: [true, false, null, "ş"] }, big: 2n ** 100n, n: 1.5 };
       await insertEvent(db, { userId: user.id, type: "parity", payload, ts });

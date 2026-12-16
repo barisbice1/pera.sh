@@ -51,9 +51,12 @@ function setup(messages: IrisMessage[] | Error, minter: FakeMinter = {}) {
       if (reads) return (reads.length > 1 ? reads.shift() : reads[0]) ?? false;
       return minter.used === true;
     }),
-    receiveMessage: vi.fn(async (): Promise<MintResult> => {
+    receiveMessage: vi.fn(async (_message: Hex, _attestation: Hex, onBroadcast?: (txHash: Hex) => void | Promise<void>): Promise<MintResult> => {
       if (minter.result instanceof PeraError) throw minter.result;
-      return minter.result ?? { txHash: MINT, status: "success" };
+      const result = minter.result ?? { txHash: MINT, status: "success" };
+      // Like createBaseMinter: the hash is handed over once the transaction is out, before its receipt.
+      await onBroadcast?.(result.txHash);
+      return result;
     }),
     transactionStatus: vi.fn(async (txHash: Hex): Promise<MintTxStatus> => {
       const s = minter.statuses?.[txHash] ?? "unknown";
@@ -83,9 +86,49 @@ describe("relayBurn", () => {
     const s = setup([attested]);
     expect(await s.run()).toEqual({ status: "minted", txHash: MINT, alreadyUsed: false, attested: burnRecord });
     expect(s.iris.messages).toHaveBeenCalledWith(27, BURN);
-    expect(s.minter.receiveMessage).toHaveBeenCalledWith(recorded.message, recorded.attestation);
+    expect(s.minter.receiveMessage).toHaveBeenCalledWith(recorded.message, recorded.attestation, expect.any(Function));
     expect(s.onAttested).toHaveBeenCalledWith(burnRecord);
+    expect(s.onSent).toHaveBeenCalledTimes(1);
     expect(s.onSent).toHaveBeenCalledWith(MINT);
+  });
+
+  it("hands onSent to receiveMessage as onBroadcast and awaits it before the receipt", async () => {
+    const events: string[] = [];
+    const minter = {
+      isNonceUsed: vi.fn(async () => false),
+      transactionStatus: vi.fn(async (): Promise<MintTxStatus> => "unknown"),
+      receiveMessage: vi.fn(async (_m: Hex, _a: Hex, onBroadcast?: (txHash: Hex) => void | Promise<void>): Promise<MintResult> => {
+        events.push("broadcast");
+        await onBroadcast?.(S1);
+        events.push("receipt wait");
+        return { txHash: S1, status: "pending" };
+      }),
+    };
+    const onSent = vi.fn(async (txHash: Hex) => {
+      events.push(`onSent ${txHash}`);
+      await new Promise((r) => setTimeout(r, 5));
+      events.push("onSent done");
+    });
+    const out = await relayBurn({ iris: { messages: async () => [attested] }, minter, burnTxHash: BURN, expect: expectPera, onSent });
+    // The outcome still carries the hash.
+    expect(out).toEqual({ status: "submitted", txHash: S1, attested: burnRecord });
+    expect(events).toEqual(["broadcast", `onSent ${S1}`, "onSent done", "receipt wait"]);
+    expect(onSent).toHaveBeenCalledTimes(1);
+  });
+
+  it("still hands the hash to onSent when the minter does not call onBroadcast, and a throwing onSent does not fail the mint", async () => {
+    const minter = {
+      isNonceUsed: vi.fn(async () => false),
+      transactionStatus: vi.fn(async (): Promise<MintTxStatus> => "unknown"),
+      receiveMessage: vi.fn(async (): Promise<MintResult> => ({ txHash: MINT, status: "success" })),
+    };
+    const onSent = vi.fn(async () => {
+      throw new Error("database is down");
+    });
+    const out = await relayBurn({ iris: { messages: async () => [attested] }, minter, burnTxHash: BURN, expect: expectPera, onSent });
+    expect(out).toEqual({ status: "minted", txHash: MINT, alreadyUsed: false, attested: burnRecord });
+    expect(onSent).toHaveBeenCalledTimes(1);
+    expect(onSent).toHaveBeenCalledWith(MINT);
   });
 
   it("never sends a message that does not match the recorded burn", async () => {

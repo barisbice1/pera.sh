@@ -11,6 +11,7 @@ import {
   markTransferFailed,
   markTransferMinted,
   markTransferNotified,
+  recordMintSent,
   recordTransferAttempt,
 } from "./repos/bridge-transfers";
 import { sqlState } from "./rows";
@@ -57,6 +58,10 @@ describe("relayer role (sql/relayer-role.sql)", () => {
     expect(await asRelayer((tx) => recordTransferAttempt(tx, { userId, operationId: minted, error: "mint in flight", countAttempt: false }))).toMatchObject({
       attempts: 1,
       lastError: "mint in flight",
+    });
+    // Each receiveMessage it broadcasts, before the receipt wait.
+    expect(await asRelayer((tx) => recordMintSent(tx, { userId, operationId: minted, txHash: `0x${"e".repeat(64)}` }))).toMatchObject({
+      mintTxsSent: [`0x${"e".repeat(64)}`],
     });
     expect(await asRelayer((tx) => markTransferMinted(tx, { userId, operationId: minted, mintTx: `0x${"e".repeat(64)}` }))).toMatchObject({ status: "minted" });
     expect(await asRelayer((tx) => markTransferFailed(tx, { userId, operationId: failed, error: "nonce already used" }))).toMatchObject({ status: "failed" });

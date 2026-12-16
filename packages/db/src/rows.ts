@@ -79,6 +79,15 @@ export const strOrNull = (v: unknown): string | null => (v === null || v === und
 export const num = (v: unknown): number => Number(v);
 export const numOrNull = (v: unknown): number | null => (v === null || v === undefined ? null : Number(v));
 
+/**
+ * text[]: both drivers parse it into an array (postgres.js through the array types it fetches on
+ * connect). Anything else throws rather than reading as empty, which would hide what the column holds.
+ */
+export function strs(v: unknown): string[] {
+  if (!Array.isArray(v)) throw new PeraError("db_unexpected_value", `expected a text[] value as an array, got ${typeof v}`);
+  return v.map(String);
+}
+
 /** First row mapped, or null. */
 export async function first<T>(db: Queryable, sql: string, params: readonly unknown[], map: (r: Row) => T): Promise<T | null> {
   const rows = await db.query<Row>(sql, params);

@@ -263,7 +263,8 @@ Expiry and other ends:
   2. `checkMessage`: destination domain 6, the row's `mint_recipient` and amount, and pera's fixed sender, token, destination caller (zero) and finality (2000). A mismatch fails the row, and nothing is minted.
   3. `usedNonces`: if the nonce is already used, the row is minted (whoever sent it). It is recorded once the mint hash is known.
   4. Otherwise, `receiveMessage` on MessageTransmitterV2 `0xE737e5cEBEEBa77EFE34D4aa090756590b1CE275`. The relayer simulates, sends, and waits up to 60 s for a receipt.
-- **State.** The relayer writes `status`, `nonce`, `message`, `attestation`, `mint_tx`, `attempts`, `last_error` and `updated_at` back to the row. The API's `bridge.notify` job takes it from there.
+- **State.** The relayer writes `status`, `nonce`, `message`, `attestation`, `mint_tx`, `mint_txs_sent`, `attempts`, `last_error` and `updated_at` back to the row. The API's `bridge.notify` job takes it from there.
+- **Restarts.** The relayer resumes from the row. It adds each `receiveMessage` hash to `mint_txs_sent` as soon as the transaction is broadcast, before the receipt wait. After a restart it therefore sends no second copy while an earlier one is pending, does not fail a row while such a mint is pending, and records that mint once its receipt is a success. A failed write keeps the hash in memory, and the next tick writes it again. A hash is lost only if the process stops before its write succeeds; a second copy may then go out, and only one lands. The count of progress checks, which stretches the polling interval, is kept in memory only.
 - **Iris rate.** At most 35 requests per second. A `429` blocks requests for 5 min.
 
 How bridge rows get there: the `bridge` tool has two steps.
@@ -332,7 +333,7 @@ A deny never produces an event.
 | `approvals` | `id`, `user_id`, `operation_id` (unique), `status` (10 values), `step`, `card`, `signing`, `signature_deadline`, `expires_at`, `decided_at` |
 | `chain_txs` | `id`, `user_id`, `operation_id`, `network` (`stellar:testnet`, `eip155:84532`), `hash`, `kind`, `status` (5 values); `unique (network, hash)` |
 | `spend_ledger` | `id`, `user_id`, `operation_id`, `asset` (contract id), `amount_stroops` numeric(39,0), `state` (reserved, settled, released, unknown), `valid_until` |
-| `bridge_transfers` | `operation_id` (primary key), `user_id`, `amount`, `mint_recipient` (bytes32 hex), `dest_domain`, `approve_tx`, `burn_tx`, `nonce`, `message`, `attestation`, `status` (approved_only, burned, minted, failed), `mint_tx`, `attempts`, `last_error`, `notified_at`.<br>Burned and later rows need the burn fields; a minted row needs `mint_tx`. |
+| `bridge_transfers` | `operation_id` (primary key), `user_id`, `amount`, `mint_recipient` (bytes32 hex), `dest_domain`, `approve_tx`, `burn_tx`, `nonce`, `message`, `attestation`, `status` (approved_only, burned, minted, failed), `mint_tx`, `mint_txs_sent` (the `receiveMessage` hashes the relayer sent, oldest first; added by `0002_bridge_mint_txs_sent.sql`), `attempts`, `last_error`, `notified_at`.<br>Burned and later rows need the burn fields; a minted row needs `mint_tx`. |
 | `events` | `id`, `user_id`, `ts`, `type`, `payload` |
 | `settings` | `key`, `value`, `updated_at`. Small markers, for example which other-chain wallets were already reported. |
 

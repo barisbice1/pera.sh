@@ -2,10 +2,13 @@ import { copyFileSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
-import { rejection, TEST_DB_TIMEOUT_MS } from "../testing";
+import { rejection, seedOperation, seedUser, TEST_DB_TIMEOUT_MS } from "../testing";
 import { openDb, type Db } from "./client";
 import { migrate, MIGRATIONS_DIR, readMigrations } from "./migrate";
+import { getBridgeTransfer } from "./repos/bridge-transfers";
 import { sqlState } from "./rows";
+
+const MIGRATIONS = ["0001_init", "0002_bridge_mint_txs_sent"];
 
 const TABLES = [
   "agent_tokens",
@@ -43,22 +46,37 @@ afterEach(async () => {
 
 // Every test opens a fresh database, so each one gets the start-up allowance.
 describe("migrate", { timeout: TEST_DB_TIMEOUT_MS }, () => {
-  it("creates every table of plan 5.9 and records the migration", async () => {
+  it("creates every table of plan 5.9 and records the migrations", async () => {
     const db = await freshDb();
-    expect(await migrate(db)).toEqual({ applied: ["0001_init"] });
+    expect(await migrate(db)).toEqual({ applied: MIGRATIONS });
     const tables = await db.query<{ table_name: string }>(
       "select table_name from information_schema.tables where table_schema = 'public' order by table_name",
     );
     expect(tables.map((t) => t.table_name)).toEqual(TABLES);
-    const recorded = await db.query<{ id: string; checksum: string }>("select id, checksum from schema_migrations");
-    expect(recorded).toEqual([{ id: "0001_init", checksum: readMigrations()[0]!.checksum }]);
+    const recorded = await db.query<{ id: string; checksum: string }>("select id, checksum from schema_migrations order by id");
+    expect(recorded).toEqual(readMigrations().map((m) => ({ id: m.id, checksum: m.checksum })));
+    expect(recorded.map((r) => r.id)).toEqual(MIGRATIONS);
   });
 
   it("is idempotent", async () => {
     const db = await freshDb();
     await migrate(db);
     expect(await migrate(db)).toEqual({ applied: [] });
-    expect(await db.query("select id from schema_migrations")).toHaveLength(1);
+    expect(await db.query("select id from schema_migrations")).toHaveLength(MIGRATIONS.length);
+  });
+
+  it("adds mint_txs_sent, empty, to transfers written before 0002", async () => {
+    const dir = tempDir();
+    copyFileSync(path.join(MIGRATIONS_DIR, "0001_init.sql"), path.join(dir, "0001_init.sql"));
+    const db = await freshDb();
+    await migrate(db, { dir });
+    const { user } = await seedUser(db);
+    const op = await seedOperation(db, { userId: user.id, tool: "bridge" });
+    // Raw SQL: the repository already reads the 0002 column.
+    await db.query("insert into bridge_transfers (operation_id, user_id, amount, approve_tx) values ($1, $2, 1, $3)", [op.id, user.id, "a".repeat(64)]);
+    copyFileSync(path.join(MIGRATIONS_DIR, "0002_bridge_mint_txs_sent.sql"), path.join(dir, "0002_bridge_mint_txs_sent.sql"));
+    expect(await migrate(db, { dir })).toEqual({ applied: ["0002_bridge_mint_txs_sent"] });
+    expect(await getBridgeTransfer(db, user.id, op.id)).toMatchObject({ status: "approved_only", mintTxsSent: [] });
   });
 
   it("stores no key material: no secret, private, seed or *_enc column", async () => {

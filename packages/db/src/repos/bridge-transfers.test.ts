@@ -11,6 +11,7 @@ import {
   markTransferFailed,
   markTransferMinted,
   markTransferNotified,
+  recordMintSent,
   recordTransferAttempt,
 } from "./bridge-transfers";
 
@@ -36,7 +37,7 @@ describe("bridge transfers", () => {
   it("approved_only → burned → minted → notified", async () => {
     const { user } = await seedUser(db);
     const { op, transfer } = await approved(user.id);
-    expect(transfer).toMatchObject({ status: "approved_only", amount: "10000000", approveTx: "a".repeat(64), burnTx: null, attempts: 0, notifiedAt: null });
+    expect(transfer).toMatchObject({ status: "approved_only", amount: "10000000", approveTx: "a".repeat(64), burnTx: null, mintTxsSent: [], attempts: 0, notifiedAt: null });
 
     const burned = await markTransferBurned(db, { userId: user.id, operationId: op.id, burnTx: "B".repeat(64), mintRecipient: RECIPIENT.toUpperCase().replace("0X", "0x"), destDomain: 6, now: at(1) });
     expect(burned).toMatchObject({ status: "burned", burnTx: "b".repeat(64), mintRecipient: RECIPIENT, destDomain: 6 });
@@ -83,6 +84,33 @@ describe("bridge transfers", () => {
     expect(await recordTransferAttempt(db, { userId: user.id, operationId: op.id, error: "late", countAttempt: false })).toBeNull();
   });
 
+  it("records each sent mint once, only while burned, without touching attempts or updated_at", async () => {
+    const { user } = await seedUser(db);
+    const { op } = await approved(user.id);
+    const tx1 = `0x${"ab".repeat(32)}`;
+    const tx2 = `0x${"cd".repeat(32)}`;
+    // Not burned yet: nothing can have been sent.
+    expect(await recordMintSent(db, { userId: user.id, operationId: op.id, txHash: tx1 })).toBeNull();
+
+    await markTransferBurned(db, { userId: user.id, operationId: op.id, burnTx: "9".repeat(64), mintRecipient: RECIPIENT, destDomain: 6, now: at(1) });
+    await recordTransferAttempt(db, { userId: user.id, operationId: op.id, error: "Iris: pending_confirmations", now: at(2) });
+    const unchanged = { attempts: 1, lastError: "Iris: pending_confirmations", updatedAt: at(2).toISOString() };
+    expect(await recordMintSent(db, { userId: user.id, operationId: op.id, txHash: tx1.toUpperCase().replace("0X", "0x") })).toMatchObject({
+      status: "burned",
+      mintTxsSent: [tx1],
+      ...unchanged,
+    });
+    expect(await recordMintSent(db, { userId: user.id, operationId: op.id, txHash: tx1 })).toMatchObject({ mintTxsSent: [tx1], ...unchanged });
+    expect(await recordMintSent(db, { userId: user.id, operationId: op.id, txHash: tx2 })).toMatchObject({ mintTxsSent: [tx1, tx2], ...unchanged });
+    expect(await recordMintSent(db, { userId: user.id, operationId: op.id, txHash: tx1 })).toMatchObject({ mintTxsSent: [tx1, tx2], ...unchanged });
+
+    // The hashes stay with the outcome; a settled transfer takes no more.
+    await markTransferMinted(db, { userId: user.id, operationId: op.id, mintTx: tx2, now: at(3) });
+    expect(await recordMintSent(db, { userId: user.id, operationId: op.id, txHash: `0x${"ef".repeat(32)}` })).toBeNull();
+    expect(await getBridgeTransfer(db, user.id, op.id)).toMatchObject({ status: "minted", mintTx: tx2, mintTxsSent: [tx1, tx2] });
+    expect((await listTransfersToNotify(db)).find((t) => t.operationId === op.id)?.mintTxsSent).toEqual([tx1, tx2]);
+  });
+
   it("burned → failed is announced too", async () => {
     const { user } = await seedUser(db);
     const { op } = await approved(user.id);
@@ -114,6 +142,12 @@ describe("bridge transfers", () => {
     expect(await markTransferBurned(db, { userId: other.id, operationId: op.id, burnTx: "a".repeat(64), mintRecipient: RECIPIENT, destDomain: 6 })).toBeNull();
     expect(await recordTransferAttempt(db, { userId: other.id, operationId: op.id, error: "e" })).toBeNull();
     expect(await markTransferNotified(db, { userId: other.id, operationId: op.id })).toBeNull();
+    // Burned, the transfer takes a sent mint from its own user only.
+    const sentTx = `0x${"5".repeat(64)}`;
+    await markTransferBurned(db, { userId: user.id, operationId: op.id, burnTx: "c".repeat(64), mintRecipient: RECIPIENT, destDomain: 6 });
+    expect(await recordMintSent(db, { userId: other.id, operationId: op.id, txHash: sentTx })).toBeNull();
+    expect((await getBridgeTransfer(db, user.id, op.id))?.mintTxsSent).toEqual([]);
+    expect(await recordMintSent(db, { userId: user.id, operationId: op.id, txHash: sentTx })).toMatchObject({ mintTxsSent: [sentTx] });
     // A transfer can only be opened for the user's own operation (composite foreign key).
     const fresh = await seedOperation(db, { userId: user.id, tool: "bridge" });
     expect(sqlState(await rejection(createApprovedOnlyTransfer(db, { userId: other.id, operationId: fresh.id, amount: 1n, approveTx: "b".repeat(64) })))).toBe(
@@ -136,5 +170,13 @@ describe("bridge transfers", () => {
     expect(sqlState(await rejection(createApprovedOnlyTransfer(db, { userId: user.id, operationId: op2.id, amount: 0n, approveTx: "a".repeat(64) })))).toBe("23514");
     expect(sqlState(await rejection(createApprovedOnlyTransfer(db, { userId: user.id, operationId: op2.id, amount: 1n, approveTx: "0x1234" })))).toBe("23514");
     expect(sqlState(await rejection(db.query("update bridge_transfers set status = 'minted' where operation_id = $1", [op.id])))).toBe("23514");
+    // Sent mint hashes: 0x + 64 hex each, and no NULL element.
+    const { op: burned } = await approved(user.id);
+    await markTransferBurned(db, { userId: user.id, operationId: burned.id, burnTx: "b".repeat(64), mintRecipient: RECIPIENT, destDomain: 6 });
+    expect(sqlState(await rejection(recordMintSent(db, { userId: user.id, operationId: burned.id, txHash: "0x1234" })))).toBe("23514");
+    expect(sqlState(await rejection(recordMintSent(db, { userId: user.id, operationId: burned.id, txHash: "ab".repeat(32) })))).toBe("23514");
+    expect(sqlState(await rejection(db.query("update bridge_transfers set mint_txs_sent = array_append(mint_txs_sent, null) where operation_id = $1", [burned.id])))).toBe(
+      "23514",
+    );
   });
 });

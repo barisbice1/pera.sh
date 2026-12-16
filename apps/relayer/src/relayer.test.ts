@@ -1,7 +1,7 @@
 import { randomBytes } from "node:crypto";
 import { PeraError } from "@pera/core";
 import { evmAddressToBytes32Hex, type BaseMinter, type IrisMessage, type MintResult, type MintTxStatus } from "@pera/cctp";
-import { createApprovedOnlyTransfer, getBridgeTransfer, markTransferBurned, type Db, type DbOrTx } from "@pera/db";
+import { createApprovedOnlyTransfer, getBridgeTransfer, markTransferBurned, type BridgeTransfer, type Db, type DbOrTx } from "@pera/db";
 import { openTestDb, seedOperation, seedUser, TEST_DB_TIMEOUT_MS } from "@pera/db/testing";
 import type { Hex } from "viem";
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
@@ -94,6 +94,8 @@ interface MinterState {
   result?: MintResult | Error;
   /** What transactionStatus reports per hash; a hash receiveMessage returned defaults to its result's status. */
   statuses: Map<string, MintTxStatus | Error>;
+  /** Awaited between the broadcast and receiveMessage's return: a receipt wait the test holds open. */
+  receiptWait?: Promise<void>;
   /** Runs after a send, before receiveMessage returns (another mint landing meanwhile). */
   onSend?: () => void;
   /** Runs during a status read, before it answers (a mint landing meanwhile). */
@@ -113,11 +115,14 @@ function fakeMinter(init: Partial<MinterState> = {}) {
       if (state.used instanceof Error) throw state.used;
       return state.used ?? false;
     },
-    async receiveMessage(message, attestation) {
+    async receiveMessage(message, attestation, onBroadcast) {
       calls.receiveMessage.push([message, attestation]);
       const r = state.result ?? { txHash: OUR_MINT, status: "success" };
       if (r instanceof Error) throw r;
       sentAs.set(r.txHash, r.status);
+      // Like createBaseMinter: the hash is handed over once the transaction is out, before the receipt wait.
+      await onBroadcast?.(r.txHash);
+      await state.receiptWait;
       if (r.status === "success") state.used = true;
       state.onSend?.();
       return r;
@@ -170,6 +175,17 @@ async function waitFor(condition: () => boolean, timeoutMs = 2_000): Promise<voi
   while (!condition()) {
     if (Date.now() > deadline) throw new Error("waitFor: timed out");
     await new Promise((r) => setTimeout(r, 5));
+  }
+}
+
+/** Polls the row until it matches, for a tick that runs on in the background. */
+async function waitForRow(s: Seeded, condition: (r: BridgeTransfer) => boolean, timeoutMs = 2_000): Promise<void> {
+  const deadline = Date.now() + timeoutMs;
+  for (;;) {
+    const r = await row(s);
+    if (r !== null && condition(r)) return;
+    if (Date.now() > deadline) throw new Error("waitForRow: timed out");
+    await new Promise((resolve) => setTimeout(resolve, 5));
   }
 }
 
@@ -313,10 +329,10 @@ describe("tick", () => {
     first.iris.replies.set(sent.burnTx, [complete()]);
     await first.relayer.tick();
     await first.relayer.stop();
-    expect(await row(sent)).toMatchObject({ attempts: 0, nonce: NONCE });
+    expect(await row(sent)).toMatchObject({ attempts: 0, nonce: NONCE, mintTxsSent: [OUR_MINT] });
     expect(await row(waiting)).toMatchObject({ attempts: 1 });
 
-    // A new process: nothing in memory, the mint went through meanwhile.
+    // A new process: nothing in memory, a mint went through meanwhile (this node does not know OUR_MINT).
     const second = setup({ minterState: { used: true } });
     second.iris.replies.set(sent.burnTx, [complete({ destinationMintTxHash: IRIS_MINT_TX })]);
     // The backoff comes from the rows: the waiting row is not due right after the restart. The row
@@ -622,6 +638,123 @@ describe("one mint in flight at a time", () => {
     expect(await relayer.tick()).toEqual(report({ burned: 1, tried: 1, minted: 1 }));
     expect(await row(s)).toMatchObject({ status: "minted", mintTx: IRIS_MINT_TX });
     expect(minter.calls.receiveMessage).toHaveLength(1);
+  });
+});
+
+// A new createRelayer over the same database stands for a restarted process: nothing in memory.
+describe("after a restart, the sent mints come from the row", () => {
+  it("sends no second copy while a mint broadcast before a crash is pending, then records it", async () => {
+    const s = await seedBurned();
+    // The first process broadcasts TX1 and dies while it waits for the receipt.
+    let endWait!: () => void;
+    const first = setup({ minterState: { result: { txHash: TX1, status: "pending" }, receiptWait: new Promise<void>((r) => (endWait = r)) } });
+    first.iris.replies.set(s.burnTx, [complete()]);
+    const crashed = first.relayer.tick();
+    await waitForRow(s, (r) => r.mintTxsSent.length > 0);
+    expect(await row(s)).toMatchObject({ status: "burned", attempts: 0, mintTxsSent: [TX1], message: null });
+
+    // TX1 is still pending on Base Sepolia; the simulation would pass again.
+    const second = setup({ minterState: { result: { txHash: TX2, status: "pending" }, statuses: new Map([[TX1, "pending"]]) } });
+    second.iris.replies.set(s.burnTx, [complete()]);
+    for (let i = 0; i < 2; i++) {
+      expect(await second.relayer.tick()).toEqual(report({ burned: 1, tried: 1, pending: 1 }));
+      expect(await row(s)).toMatchObject({ status: "burned", attempts: 0, lastError: `mint ${TX1} still pending; no other copy sent` });
+      clock += 5_000;
+    }
+    expect(second.minter.calls.receiveMessage).toEqual([]);
+
+    // TX1 lands; Iris has not reported the mint yet.
+    second.minter.state.used = true;
+    second.minter.state.statuses.set(TX1, "success");
+    clock += 5_000;
+    expect(await second.relayer.tick()).toEqual(report({ burned: 1, tried: 1, minted: 1 }));
+    expect(await row(s)).toMatchObject({ status: "minted", mintTx: TX1, mintTxsSent: [TX1] });
+    expect(second.minter.calls.receiveMessage).toEqual([]);
+
+    // Clean-up: the dead process's wait ends; the row is settled, so its late outcome changes nothing.
+    endWait();
+    await crashed;
+    expect(await row(s)).toMatchObject({ status: "minted", mintTx: TX1 });
+  });
+
+  it("keeps a row at its attempt limit burned while a mint sent before the restart is pending", async () => {
+    const s = await seedBurned();
+    const first = setup({ maxAttempts: 3, minterState: { result: { txHash: TX1, status: "pending" } } });
+    // Two attempts while Iris has not attested, then TX1 goes out without a receipt.
+    for (let i = 0; i < 2; i++) {
+      expect(await first.relayer.tick()).toMatchObject({ tried: 1, pending: 1 });
+      clock += 5_000;
+    }
+    first.iris.replies.set(s.burnTx, [complete()]);
+    await first.relayer.tick();
+    await first.relayer.stop();
+    expect(await row(s)).toMatchObject({ status: "burned", attempts: 2, nonce: NONCE, mintTxsSent: [TX1] });
+
+    // TX1 is still pending. Its first status read fails, which uses the last attempt.
+    const second = setup({ maxAttempts: 3, minterState: { statuses: new Map([[TX1, new PeraError("base_rpc_error", "Base Sepolia receipt read failed: timeout")]]) } });
+    second.minter.state.onStatusRead = () => {
+      second.minter.state.onStatusRead = undefined;
+      second.minter.state.statuses.set(TX1, "pending");
+    };
+    clock += 5_000;
+    expect(await second.relayer.tick()).toEqual(report({ burned: 1, tried: 1, pending: 1 }));
+    expect(await row(s)).toMatchObject({ status: "burned", attempts: 3, lastError: `mint ${TX1} still pending; no other copy sent` });
+    expect(second.minter.calls.transactionStatus).toEqual([TX1, TX1]);
+    expect(second.minter.calls.receiveMessage).toEqual([]);
+  });
+
+  it("takes a mint sent before the restart as the mint once the nonce reads as used and its receipt is a success", async () => {
+    const s = await seedBurned();
+    const first = setup({ minterState: { result: { txHash: TX1, status: "pending" } } });
+    first.iris.replies.set(s.burnTx, [complete()]);
+    await first.relayer.tick();
+    await first.relayer.stop();
+
+    // TX1 has landed, and Iris has not reported a mint hash (here it does not answer at all).
+    const second = setup({ minterState: { used: true, statuses: new Map([[TX1, "success"]]) } });
+    second.iris.replies.set(s.burnTx, new PeraError("iris_unavailable", "Iris request failed: HTTP 503"));
+    expect(await second.relayer.tick()).toEqual(report({ burned: 1, tried: 1, minted: 1 }));
+    expect(await row(s)).toMatchObject({ status: "minted", mintTx: TX1, mintTxsSent: [TX1] });
+    expect(second.minter.calls.receiveMessage).toEqual([]);
+  });
+
+  it("loses no hash whose write failed: memory keeps it and the next tick writes it", async () => {
+    const s = await seedBurned();
+    let down = true;
+    const flaky: DbOrTx = {
+      ...db,
+      query: async <T>(sql: string, params: readonly unknown[] = []) => {
+        if (down && sql.includes("mint_txs_sent")) throw new Error("connection reset");
+        return db.query<T>(sql, params);
+      },
+    };
+    const { relayer, iris, minter, logs } = setup({ db: flaky, minterState: { result: { txHash: TX1, status: "pending" } } });
+    iris.replies.set(s.burnTx, [complete()]);
+    expect(await relayer.tick()).toEqual(report({ burned: 1, tried: 1, pending: 1 }));
+    expect(await row(s)).toMatchObject({ status: "burned", mintTxsSent: [], lastError: `mint ${TX1} sent; no receipt yet` });
+    const failed = { level: "error", obj: { operationId: s.operationId, txHash: TX1, err: "connection reset" }, msg: "could not record a sent mint; memory keeps it and the next tick writes it again" };
+    expect(logs.lines).toContainEqual(failed);
+
+    // The write fails again, but memory still counts TX1: no second copy while it is pending.
+    minter.state.result = { txHash: TX2, status: "pending" };
+    clock += 5_000;
+    expect(await relayer.tick()).toEqual(report({ burned: 1, tried: 1, pending: 1 }));
+    expect(await row(s)).toMatchObject({ mintTxsSent: [], lastError: `mint ${TX1} still pending; no other copy sent` });
+    expect(logs.lines.filter((l) => l.msg === failed.msg)).toHaveLength(2);
+
+    // The database is back: the next tick writes TX1, although the row is not due yet.
+    down = false;
+    expect(await relayer.tick()).toEqual(report({ burned: 1 }));
+    expect(await row(s)).toMatchObject({ status: "burned", mintTxsSent: [TX1] });
+    expect(minter.calls.receiveMessage).toHaveLength(1);
+
+    // So a restart knows TX1 and sends no copy while it is pending.
+    const restarted = setup({ minterState: { result: { txHash: TX2, status: "pending" }, statuses: new Map([[TX1, "pending"]]) } });
+    restarted.iris.replies.set(s.burnTx, [complete()]);
+    clock += 5_000;
+    expect(await restarted.relayer.tick()).toEqual(report({ burned: 1, tried: 1, pending: 1 }));
+    expect(await row(s)).toMatchObject({ status: "burned", lastError: `mint ${TX1} still pending; no other copy sent` });
+    expect(restarted.minter.calls.receiveMessage).toEqual([]);
   });
 });
 
