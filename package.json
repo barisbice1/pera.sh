@@ -22,7 +22,8 @@
     "openapi": "tsx scripts/gen-openapi.ts",
     "dev:mock": "tsx scripts/dev-mock.ts",
     "smoke:mcp": "tsx scripts/smoke-mcp.ts",
-    "spike:soroswap": "tsx scripts/spike-soroswap.ts"
+    "spike:soroswap": "tsx scripts/spike-soroswap.ts",
+    "bridge:resume": "tsx scripts/bridge-resume.ts"
   },
   "devDependencies": {
     "@types/node": "22.20.8",
