@@ -23,7 +23,8 @@
     "dev:mock": "tsx scripts/dev-mock.ts",
     "smoke:mcp": "tsx scripts/smoke-mcp.ts",
     "spike:soroswap": "tsx scripts/spike-soroswap.ts",
-    "bridge:resume": "tsx scripts/bridge-resume.ts"
+    "bridge:resume": "tsx scripts/bridge-resume.ts",
+    "evidence:verify": "tsx scripts/evidence-verify.ts"
   },
   "devDependencies": {
     "@types/node": "22.20.8",

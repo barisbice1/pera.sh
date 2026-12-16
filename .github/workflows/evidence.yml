@@ -1,0 +1,52 @@
+name: evidence
+
+# pnpm evidence:verify (plan 10): checks evidence/evidence.json against Horizon testnet, the Base
+# Sepolia RPC, Circle's Iris sandbox and the evidence links, and confirms the hackathon hosts no
+# longer answer. It needs the network, so it is not part of ci.yml. The run fails while any check
+# fails: the hackathon hosts fail until the hackathon deploy and its DNS records are deleted.
+#
+# The regenerated docs/evidence.md and evidence/tx are uploaded as an artifact and never committed
+# from here: a daily commit would change only the date, pushing would need contents: write on a
+# token that can reach main, and a reset ("archived") or a failing check should be read by a person
+# before it becomes the committed evidence. Commit them by hand (evidence/README.md).
+
+on:
+  schedule:
+    - cron: "17 6 * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: evidence
+  cancel-in-progress: false
+
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1, version from packageManager
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 22
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm evidence:verify
+        env:
+          # Optional; unset uses the public https://sepolia.base.org. A secret because a provider URL may carry a key.
+          BASE_SEPOLIA_RPC_URL: ${{ secrets.BASE_SEPOLIA_RPC_URL }}
+      - name: Upload docs/evidence.md and evidence/tx
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2, the pin cannot-do-live.yml uses
+        with:
+          name: evidence-${{ github.run_id }}
+          path: |
+            docs/evidence.md
+            evidence/tx/
+          if-no-files-found: warn
+          retention-days: 30

@@ -1,0 +1,16 @@
+{
+  "schema_version": 1,
+  "entries": [],
+  "retired_domains": [
+    {
+      "host": "perastellar.xyz",
+      "sow": "D1",
+      "note": "Hackathon demo. It answered 200 on 2026-12-07; it passes once the hackathon deploy and its DNS records are deleted."
+    },
+    {
+      "host": "api.perastellar.xyz",
+      "sow": "D1",
+      "note": "Hackathon API. It answered 200 on 2026-12-07; it passes once the hackathon deploy and its DNS records are deleted."
+    }
+  ]
+}
