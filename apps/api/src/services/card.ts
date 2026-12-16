@@ -5,7 +5,7 @@
  * address the card did not name, replaces the card instead of asking for a signature.
  */
 import { STELLAR_NETWORK } from "@pera/core";
-import { callOutflows, formatAmount, type ContractRegistry, type DecodedEffects, type JsonValue, type RequestFacts } from "@pera/policy";
+import { callOutflows, formatAmount, ownerFee, type ContractRegistry, type DecodedEffects, type JsonValue, type RequestFacts } from "@pera/policy";
 import type { ApprovalCard, CardItem, ToolRegistry } from "../tools/types";
 
 /** One step as the card needs it; a BuiltStep fits, and so do the stored effects of a step that already ran. */
@@ -50,12 +50,13 @@ export function cardRecipients(effects: readonly DecodedEffects[], owner: string
   return [...out].sort();
 }
 
-/** Fees the owner pays across the steps, in stroops (declared fee of each transaction it is the fee source of). */
+/**
+ * The most the owner can be charged in fees across the steps, in stroops (ownerFee of each: a fee bump's
+ * inner fee counts even when someone else pays the bump).
+ */
 function ownerFees(effects: readonly DecodedEffects[], owner: string): bigint {
   let total = 0n;
-  for (const e of effects) {
-    if (e.feeSource === owner && e.declaredFee !== null && /^\d{1,30}$/.test(e.declaredFee)) total += BigInt(e.declaredFee);
-  }
+  for (const [i, e] of effects.entries()) total += ownerFee(e, owner, `steps[${i}]`);
   return total;
 }
 
@@ -76,7 +77,8 @@ const unique = (items: readonly string[]): string[] => [...new Set(items)];
 /**
  * Swap: the card's quote shows the lowest output any built step promises the owner. A step built
  * after the quote (a fresh Soroswap quote at build time, the swap after a trustline) can promise less
- * than resolve() quoted; the card states the floor the owner actually signs, and prepare compares it.
+ * than resolve() quoted; the card states the floor the owner actually signs. prepare compares it, and
+ * so does startNextStep when it builds the swap after a trustline step, before asking for a signature.
  */
 function withQuoteFloor(facts: RequestFacts, steps: readonly CardStep[]): RequestFacts {
   if (facts.tool !== "swap" || facts.quote === null) return facts;

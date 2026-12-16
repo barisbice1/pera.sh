@@ -1,7 +1,7 @@
-import { USDC, XLM_SAC } from "@pera/core";
+import { NETWORK_PASSPHRASE, USDC, XLM_SAC } from "@pera/core";
 import { defaultRegistry, type DecodedEffects, type RequestFacts } from "@pera/policy";
 import { ALICE, BOB, OWNER, buildTx, contract, decode } from "@pera/stellar/testing";
-import { Asset, Operation } from "@stellar/stellar-sdk";
+import { Asset, Operation, TransactionBuilder } from "@stellar/stellar-sdk";
 import { describe, expect, it } from "vitest";
 import { buildCard, cardMovedValue, cardRecipients, compareCards, type CardInput } from "./card";
 
@@ -135,6 +135,20 @@ describe("buildCard", () => {
       "The transaction could not be simulated (step 2); its effects are not known.",
       "Some effects could not be decoded with certainty (step 2). Not simulated.",
     ]);
+  });
+
+  it("shows and counts a fee bump's inner fee as the owner's: the signed inner transaction can be submitted on its own", () => {
+    const inner = buildTx(OWNER, [Operation.payment({ destination: ALICE, asset: Asset.native(), amount: "1" })], { fee: "5000", timeBounds: [0, 2_000_000_000] });
+    const sponsored = decode(TransactionBuilder.buildFeeBumpTransaction(BOB, "5000", inner, NETWORK_PASSPHRASE).toXDR(), null, OWNER);
+    const card = buildCard(input({ facts: signFacts(sponsored), steps: [{ effects: sponsored }] }));
+    expect(card.items).toContainEqual({ label: "Network fee (at most)", value: "0.0005 XLM" });
+    expect(card.outflows).toEqual({ [XLM_SAC]: "10005000" });
+
+    // The owner pays the bump too: the larger of both fees (10 000 for the bump), never their sum.
+    const own = decode(TransactionBuilder.buildFeeBumpTransaction(OWNER, "5000", inner, NETWORK_PASSPHRASE).toXDR(), null, OWNER);
+    const ownCard = buildCard(input({ facts: signFacts(own), steps: [{ effects: own }] }));
+    expect(ownCard.items).toContainEqual({ label: "Network fee (at most)", value: "0.001 XLM" });
+    expect(ownCard.outflows).toEqual({ [XLM_SAC]: "10010000" });
   });
 
   it("leaves the fee line out when the owner pays none", () => {

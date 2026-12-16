@@ -1,7 +1,7 @@
 import { USDC, XLM_SAC } from "@pera/core/constants";
 import { stellarAccountUrl, stellarContractUrl } from "@pera/core/explorer";
 import { TEST_DB_TIMEOUT_MS } from "@pera/db/testing";
-import { evaluate, type DecodedEffects, type EvaluateContext, type Policy, type RequestFacts } from "@pera/policy";
+import { callOutflows, evaluate, type DecodedEffects, type EvaluateContext, type Policy, type RequestFacts } from "@pera/policy";
 import {
   assemble,
   attachSignature,
@@ -465,8 +465,12 @@ describe("sign transaction: fee bumps", () => {
     // The sponsor signed first: that signature covers the unsigned inner transaction and cannot survive.
     const early = attachSignature(fb.toXDR(), sponsor.wallet.address, sponsor.sign(txHashHex(fb.toXDR())));
     const { facts, step } = await prepare({ kind: "transaction", xdr: early });
-    expect(effectsOf(facts)).toMatchObject({ source: owner.wallet.address, feeSource: sponsor.wallet.address });
-    expect(step.summary).toContainEqual({ label: "Fee", value: `up to 0.00004 XLM, paid by ${sponsor.wallet.address}` });
+    expect(effectsOf(facts)).toMatchObject({ source: owner.wallet.address, feeSource: sponsor.wallet.address, innerFee: "100" });
+    // The owner's own exposure first: the signed inner transaction can be submitted without the bump.
+    expect(step.summary).toContainEqual({
+      label: "Fee",
+      value: `up to 0.00001 XLM from you if the signed inner transaction is submitted on its own; with the fee bump, ${sponsor.wallet.address} pays up to 0.00004 XLM`,
+    });
     expect(step.warnings).toEqual([`The fee source ${sponsor.wallet.address} still has to sign the fee bump after you: pera returns it signed by you and does not submit it`]);
 
     const submissions = tc.chain.submissions.length;
@@ -754,6 +758,108 @@ describe("sign and the policy", () => {
     expect(await decide({ kind: "transaction", xdr: payment(nowSec() + 120) })).toMatchObject({ verdict: "allow", rule: "grant_allow" });
     expect(await decide({ kind: "transaction", xdr: payment(0) })).toMatchObject({ verdict: "ask", rule: "max_time_missing" });
     expect(await decide({ kind: "message", message: "I agree" })).toMatchObject({ verdict: "allow", rule: "grant_allow" });
+  });
+
+  describe("fee bumps: the owner's exposure is the inner transaction's fee", () => {
+    /** A fee bump around `inner` paid by `feeSource`, its outer fee then set by hand: an assistant can send any envelope. */
+    function feeBump(inner: Transaction, feeSource: string, outerFee: bigint): string {
+      const wire = TransactionBuilder.buildFeeBumpTransaction(feeSource, inner.fee, inner, Networks.TESTNET).toEnvelope().toXdrObject();
+      if (wire.type !== 5) throw new Error("expected a fee bump envelope");
+      wire.feeBump.tx.fee = outerFee;
+      return xdr.TransactionEnvelope.fromXdrObject(wire).toXDR("base64");
+    }
+
+    /** An owner with sign on auto, allowed to pay `payee`; decide() runs the real tool and evaluate() as runTool does. */
+    async function grantee() {
+      const o = await tc.createOwner();
+      const sponsor = await tc.createOwner();
+      const payee = funded();
+      const { caller } = await tc.createAgent(o.userId);
+      await activateTestGrant(tc, o, { autoTools: ["sign"], agentTokenHashes: [caller.tokenHash], policy: { ...deploymentDefaultPolicy(tc.ctx), payPayees: [payee] } });
+      const gctx = toolContext(o, await loadPolicy(tc.ctx, o.userId));
+      const context = async (): Promise<EvaluateContext> => ({
+        owner: o.wallet.address,
+        policy: gctx.policy,
+        grant: await loadGrantState(tc.ctx, o.userId),
+        chain: await readChainState(tc.ctx, o.wallet),
+        caller: caller.tokenHash,
+        usage: await loadUsage(tc.ctx, o.userId),
+        now: tc.clock.now(),
+        registry: tc.ctx.registry,
+      });
+      /** Phase request without and with the grant, then phase effects under the grant (auto). */
+      const decide = async (envelope: string) => {
+        const raw = { kind: "transaction", xdr: envelope };
+        const requestFacts = signTool.requestFacts(parse(raw), gctx);
+        const request = [
+          evaluate({ ...evalContext(o, gctx.policy), phase: "request", tool: "sign", facts: requestFacts }),
+          evaluate({ ...(await context()), phase: "request", tool: "sign", facts: requestFacts }),
+        ];
+        const { facts, step } = await prepare(raw, gctx);
+        const effects = evaluate({ ...(await context()), phase: "effects", tool: "sign", facts, steps: [{ effects: step.effects }] });
+        return { request, effects, facts, step };
+      };
+      /** An unsigned 1-stroop payment to the payee declaring `fee`, valid 2 minutes. */
+      const payment = (fee: string): Transaction =>
+        new TransactionBuilder(new Account(o.wallet.address, tc.chain.sequenceOf(o.wallet.address)!.toString()), {
+          fee,
+          networkPassphrase: Networks.TESTNET,
+          timebounds: { minTime: 0, maxTime: nowSec() + 120 },
+        })
+          .addOperation(pay(payee, "0.0000001"))
+          .build();
+      const outflowsOf = (facts: RequestFacts, effects: DecodedEffects) => callOutflows({ tool: "sign", owner: o.wallet.address, facts, steps: [{ effects }], registry: tc.ctx.registry });
+      return { o, sponsor: sponsor.wallet.address, gctx, decide, payment, outflowsOf };
+    }
+
+    it("paid by another account: an inner fee above the cap is denied in both modes", async () => {
+      const g = await grantee();
+      // 400 XLM of inner fee behind a 200-stroop bump: the owner pays it if the inner transaction is sent alone.
+      const { request, effects, facts, step } = await g.decide(feeBump(g.payment("4000000000"), g.sponsor, 200n));
+      for (const d of [...request, effects]) expect(d).toMatchObject({ verdict: "deny", rule: "cap.per_call" });
+      expect(g.outflowsOf(facts, step.effects)).toEqual({ [XLM_SAC]: 4_000_000_001n });
+    });
+
+    it("paid by another account: auto asks for an inner fee above the classic bound, and the card shows it", async () => {
+      const g = await grantee();
+      const { request, effects, step } = await g.decide(feeBump(g.payment("50000000"), g.sponsor, 200n));
+      expect(request).toEqual([{ verdict: "continue" }, { verdict: "continue" }]);
+      expect(effects).toMatchObject({ verdict: "ask", rule: "fee_too_high", reason: expect.stringContaining("inner transaction") });
+      expect(step.summary).toContainEqual({ label: "Fee", value: `up to 5 XLM from you if the signed inner transaction is submitted on its own; with the fee bump, ${g.sponsor} pays up to 0.00002 XLM` });
+      // An ordinary inner fee is still allowed.
+      expect((await g.decide(feeBump(g.payment("100"), g.sponsor, 200n))).effects).toMatchObject({ verdict: "allow", rule: "grant_allow" });
+    });
+
+    it("paid by another account: an inflated Soroban resource fee is capped, and bounded by the simulation in auto", async () => {
+      const g = await grantee();
+      /** The owner's assembled DEMO ping with its resource fee raised by hand. */
+      const inflated = async (resourceFee: bigint): Promise<Transaction> => {
+        const built = await ownerSorobanCall(g.gctx, { contract: DEMO, fn: "ping", args: [] });
+        const wire = xdr.TransactionEnvelope.fromXDR(built.xdr, "base64").toXdrObject();
+        if (wire.type !== 2 || wire.v1.tx.ext.v !== 1) throw new Error("expected an assembled Soroban transaction");
+        wire.v1.tx.ext.sorobanData.resourceFee = resourceFee;
+        wire.v1.tx.fee = Number(resourceFee + 100n);
+        return TransactionBuilder.fromXDR(xdr.TransactionEnvelope.fromXdrObject(wire).toXDR("base64"), Networks.TESTNET) as Transaction;
+      };
+      const capped = await g.decide(feeBump(await inflated(500_000_000n), g.sponsor, 200n));
+      for (const d of [...capped.request, capped.effects]) expect(d).toMatchObject({ verdict: "deny", rule: "cap.per_call" });
+
+      // Below the cap, above twice the simulated fee.
+      const bounded = await g.decide(feeBump(await inflated(3n * DEFAULT_RESOURCE_FEE), g.sponsor, 200n));
+      expect(effectsOf(bounded.facts)).toMatchObject({ simulatedFee: String(DEFAULT_RESOURCE_FEE + 100n), innerFee: String(3n * DEFAULT_RESOURCE_FEE + 100n) });
+      expect(bounded.effects).toMatchObject({ verdict: "ask", rule: "fee_too_high" });
+    });
+
+    it("paid by the owner: the larger of both fees counts, never their sum, and the inner one is bounded too", async () => {
+      const g = await grantee();
+      const capped = await g.decide(feeBump(g.payment("4000000000"), g.o.wallet.address, 400n));
+      for (const d of [...capped.request, capped.effects]) expect(d).toMatchObject({ verdict: "deny", rule: "cap.per_call" });
+
+      const bounded = await g.decide(feeBump(g.payment("5000"), g.o.wallet.address, 400n));
+      expect(g.outflowsOf(bounded.facts, bounded.step.effects)).toEqual({ [XLM_SAC]: 5001n });
+      expect(bounded.effects).toMatchObject({ verdict: "ask", rule: "fee_too_high" });
+      expect(bounded.step.summary).toContainEqual({ label: "Fee", value: "up to 0.0005 XLM" });
+    });
   });
 
   it("the authorization's real expiration reaches the policy: past the grant's end it asks", async () => {

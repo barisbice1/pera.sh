@@ -3,7 +3,7 @@
  * validity). Everything shown comes from the decoded effects, never from what the assistant says.
  */
 import { stellarAccountUrl, stellarContractUrl } from "@pera/core/explorer";
-import { formatAmount, type ContractRegistry, type DecodedEffects } from "@pera/policy";
+import { formatAmount, ownerFee, type ContractRegistry, type DecodedEffects } from "@pera/policy";
 import { StrKey } from "@stellar/stellar-sdk";
 import type { CardItem } from "./types";
 
@@ -34,11 +34,20 @@ export function flowItems(effects: DecodedEffects, registry: ContractRegistry): 
   ];
 }
 
-/** The most the envelope lets the network charge, and who pays it when that is not the owner. */
+/**
+ * The most the network can charge the owner (ownerFee). A fee bump someone else pays still shows the
+ * owner's inner fee first: the signed inner transaction can be submitted without the bump. Only a fee
+ * the owner can never be charged reads as paid by the fee source.
+ */
 export function feeItem(effects: DecodedEffects, owner: string, registry: ContractRegistry): CardItem[] {
   if (effects.declaredFee === null) return [];
-  const payer = effects.feeSource !== null && effects.feeSource !== owner ? `, paid by ${effects.feeSource}` : "";
-  return [cardItem("Fee", `up to ${amountText(registry.xlmSac, effects.declaredFee, registry)}${payer}`)];
+  const xlm = (stroops: bigint) => formatAmount(registry.xlmSac, stroops, registry);
+  const declared = BigInt(effects.declaredFee);
+  const exposure = ownerFee(effects, owner);
+  const payer = effects.feeSource;
+  if (payer === null || payer === owner) return [cardItem("Fee", `up to ${xlm(exposure > declared ? exposure : declared)}`)];
+  if (exposure === 0n) return [cardItem("Fee", `up to ${xlm(declared)}, paid by ${payer}`)];
+  return [cardItem("Fee", `up to ${xlm(exposure)} from you if the signed inner transaction is submitted on its own; with the fee bump, ${payer} pays up to ${xlm(declared)}`)];
 }
 
 /** A transaction's maxTime (Unix seconds; 0 = none) as the card shows it. */

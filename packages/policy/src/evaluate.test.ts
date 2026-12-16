@@ -54,6 +54,7 @@ import {
 } from "../testing/fixtures";
 import type { DecodedEffects } from "./effects";
 import { callOutflows, evaluate, type EffectsEvaluation, type RequestEvaluation } from "./evaluate";
+import { ownerFee } from "./outflows";
 import { RULES, RULE_CODES, type RuleCode } from "./rules";
 
 const signTx = (effects: DecodedEffects): Scenario => ({ tool: "sign", facts: { tool: "sign", kind: "transaction", effects }, steps: [{ effects }] });
@@ -359,6 +360,65 @@ describe("callOutflows", () => {
 
   it("rejects malformed amounts", () => {
     expect(() => outflows(signTx(txEffects({ outflows: [flow(USDC_SAC, "1.5", PAYEE)] })))).toThrow(expect.objectContaining({ code: "policy_invalid_input" }));
+  });
+});
+
+describe("fee bumps: the owner signs an inner transaction that can be submitted on its own", () => {
+  /** sign: a fee bump around a 1-stroop XLM payment to PAYEE; `feeSource` pays up to `declaredFee`, the inner transaction declares `innerFee`. */
+  const bumped = (feeSource: string, declaredFee: string, innerFee: string): Scenario =>
+    signTx(
+      txEffects({
+        ops: [op(0, "payment", { destination: PAYEE, asset: { contractId: XLM, code: "XLM", issuer: null }, amount: "1" })],
+        outflows: [flow(XLM, "1", PAYEE, "classic_op")],
+        feeSource,
+        declaredFee,
+        innerFee,
+      }),
+    );
+  /** sign: the same around a Soroban SAC transfer (simulated fee 0.01 XLM). */
+  const bumpedSoroban = (feeSource: string, declaredFee: string, innerFee: string): Scenario =>
+    signSoroban({ calls: [call(USDC_SAC, "transfer", [OWNER, PAYEE, "10"], { root: true })], outflows: [flow(USDC_SAC, "10", PAYEE)], feeSource, declaredFee, innerFee });
+  const outflows = (s: Scenario) => callOutflows({ tool: s.tool, owner: OWNER, facts: s.facts, steps: s.steps, registry });
+
+  it("counts the inner fee as the owner's XLM outflow when another account pays the bump", () => {
+    expect(outflows(bumped(STRANGER, "200", "100"))).toEqual({ [XLM]: 101n });
+    expect(outflows(bumped(STRANGER, "200", stroops("400")))).toEqual({ [XLM]: 4_000_000_001n });
+    expect(ownerFee(bumped(STRANGER, "200", "100").steps[0]!.effects, OWNER)).toBe(100n);
+  });
+
+  it("counts the larger fee, not both, when the owner pays the bump too (only one of them can land)", () => {
+    expect(outflows(bumped(OWNER, "400", "100"))).toEqual({ [XLM]: 401n });
+    expect(outflows(bumped(OWNER, "400", "4000"))).toEqual({ [XLM]: 4001n });
+  });
+
+  it("counts no fee for an inner transaction from another account", () => {
+    expect(outflows(signTx(txEffects({ source: STRANGER, feeSource: STRANGER, declaredFee: "200", innerFee: "100" })))).toEqual({});
+    expect(ownerFee(messageEffects("hi"), OWNER)).toBe(0n);
+  });
+
+  it("denies an inner fee above the cap in both modes, from the request facts already", () => {
+    for (const feeSource of [STRANGER, OWNER]) {
+      const s = bumped(feeSource, "400", stroops("400"));
+      const decisions = [evaluate(requestInput(s)), evaluate(effectsInput(s)), evaluate(requestInput(s, grantFor(policy))), evaluate(autoInput(s))];
+      for (const d of decisions) expect(d).toMatchObject({ verdict: "deny", rule: "cap.per_call" });
+    }
+  });
+
+  it("auto: asks when the inner fee is above ops × base × 10, whoever pays the bump", () => {
+    for (const feeSource of [STRANGER, OWNER]) {
+      expect(evaluate(autoInput(bumped(feeSource, "400", "1001")))).toMatchObject({ verdict: "ask", rule: "fee_too_high", reason: expect.stringContaining("inner transaction") });
+      expect(evaluate(autoInput(bumped(feeSource, "400", "1000")))).toMatchObject({ verdict: "allow", rule: "grant_allow" });
+    }
+  });
+
+  it("auto: asks when a Soroban inner fee is above twice the simulated fee", () => {
+    expect(evaluate(autoInput(bumpedSoroban(STRANGER, "150000", "200001")))).toMatchObject({ verdict: "ask", rule: "fee_too_high", reason: expect.stringContaining("inner transaction") });
+    expect(evaluate(autoInput(bumpedSoroban(OWNER, "150000", "200001")))).toMatchObject({ verdict: "ask", rule: "fee_too_high" });
+    expect(evaluate(autoInput(bumpedSoroban(STRANGER, "150000", "200000")))).toMatchObject({ verdict: "allow", rule: "grant_allow" });
+  });
+
+  it("rejects a malformed inner fee", () => {
+    expect(() => outflows(bumped(STRANGER, "200", "1e9"))).toThrow(expect.objectContaining({ code: "policy_invalid_input" }));
   });
 });
 

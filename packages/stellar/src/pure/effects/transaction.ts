@@ -58,6 +58,8 @@ export function decodeTransaction(envelopeXdr: string, opts: DecodeTransactionOp
     soroban: invokeCount > 0,
     hostFunction: soroban?.hostFunction ?? null,
     declaredFee: envelope.fee,
+    // The inner transaction is valid on its own: whoever holds it can submit it without the bump.
+    ...(feeBump ? { innerFee: tx.fee } : {}),
     simulatedFee: soroban?.simulatedFee ?? null,
     timeBounds: tx.timeBounds ? { minTime: Number(tx.timeBounds.minTime), maxTime: Number(tx.timeBounds.maxTime) } : null,
     preconditions: extraPreconditions(txPreconditions(tx)),

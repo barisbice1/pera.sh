@@ -12,5 +12,5 @@ export * from "./domains";
 export * from "./limits";
 export { isPeraDataKey, isPeraMessage, type DenyCode, type DenyDecision } from "./deny";
 export type { AskCode } from "./allow";
-export { parseAmount } from "./outflows";
+export { ownerFee, parseAmount } from "./outflows";
 export { assetLabel, formatAmount } from "./format";

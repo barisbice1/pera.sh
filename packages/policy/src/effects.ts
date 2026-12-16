@@ -93,6 +93,12 @@ export interface DecodedEffects {
   hostFunction: "invokeContract" | "createContract" | "createContractV2" | "uploadContractWasm" | null;
   /** Maximum fee the envelope allows, in stroops (the outer fee when fee-bumped). */
   declaredFee: string | null;
+  /**
+   * Fee bumps only: the inner transaction's own fee in stroops (with the resource fee for Soroban). The
+   * owner signs the inner transaction, which can be submitted without the bump: its source then pays
+   * up to this fee. Absent for every other kind.
+   */
+  innerFee?: string;
   /** minResourceFee + inclusion fee from simulation (Soroban transactions only). */
   simulatedFee: string | null;
   /** Unix seconds; maxTime 0 means no upper bound. */
@@ -105,7 +111,7 @@ export interface DecodedEffects {
   preconditions: string[];
   /** Flows were read from a successful simulation (Soroban) rather than statically. */
   simulated: boolean;
-  /** Value leaving the owner (fees excluded: the policy adds declaredFee as an XLM outflow when the owner pays it). */
+  /** Value leaving the owner (fees excluded: the policy adds the owner's fee exposure, ownerFee, as an XLM outflow). */
   outflows: Flow[];
   /** Value reaching the owner. */
   inflows: Flow[];

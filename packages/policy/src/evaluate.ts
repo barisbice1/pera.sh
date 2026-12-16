@@ -86,8 +86,9 @@ export function evaluate(input: RequestEvaluation | EffectsEvaluation): RequestD
 }
 
 /**
- * Per-asset outflow of a whole tool call (every step, allowances, and declared fees the owner pays,
- * counted as XLM). The spend ledger reserves exactly these amounts, so caps and reservations agree.
+ * Per-asset outflow of a whole tool call (every step, allowances, and the most the owner can be charged
+ * in fees, ownerFee, counted as XLM: a fee bump's inner fee too). The spend ledger reserves exactly
+ * these amounts, so caps and reservations agree.
  * Bridge: the CCTP approve to the TokenMessengerMinter and the burn count once (the burn amount).
  * Assets with a zero total are omitted.
  */

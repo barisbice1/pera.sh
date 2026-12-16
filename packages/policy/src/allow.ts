@@ -201,15 +201,25 @@ function opAllowed(op: DecodedOp, e: DecodedEffects, input: EffectsEvaluation, r
   }
 }
 
+/**
+ * Rule 4 p: the declared fee, and a fee bump's inner fee (the signed inner transaction can be submitted
+ * without the bump), at most AUTO_SOROBAN_FEE_FACTOR × the simulated fee (Soroban) or
+ * AUTO_CLASSIC_FEE_FACTOR × the base fee per operation (classic).
+ */
 function feeIssue(e: DecodedEffects, input: EffectsEvaluation): string | null {
   const fmt = (n: bigint) => formatAmount(input.registry.xlmSac, n, input.registry);
   if (e.declaredFee === null) return "No declared fee.";
   const declared = parseAmount(e.declaredFee, "declaredFee");
+  const inner = e.innerFee === undefined ? null : parseAmount(e.innerFee, "innerFee");
+  const innerText = (n: bigint) => `The inner transaction declares ${fmt(n)}; signed, it can be submitted without the fee bump.`;
   if (e.soroban) {
     if (e.simulatedFee === null) return "No simulated fee to compare with.";
     const simulated = parseAmount(e.simulatedFee, "simulatedFee");
-    return declared > AUTO_SOROBAN_FEE_FACTOR * simulated ? `${fmt(declared)} declared, ${fmt(simulated)} simulated.` : null;
+    const limit = AUTO_SOROBAN_FEE_FACTOR * simulated;
+    if (declared > limit) return `${fmt(declared)} declared, ${fmt(simulated)} simulated.`;
+    return inner !== null && inner > limit ? `${innerText(inner)} ${fmt(simulated)} simulated.` : null;
   }
   const limit = BigInt(e.ops.length) * BigInt(BASE_FEE_STROOPS) * AUTO_CLASSIC_FEE_FACTOR;
-  return declared > limit ? `${fmt(declared)} declared for ${e.ops.length} operation(s), at most ${fmt(limit)}.` : null;
+  if (declared > limit) return `${fmt(declared)} declared for ${e.ops.length} operation(s), at most ${fmt(limit)}.`;
+  return inner !== null && inner > limit ? `${innerText(inner)} At most ${fmt(limit)} for ${e.ops.length} operation(s).` : null;
 }

@@ -185,6 +185,19 @@ describe("decodeTransaction: classic operations", () => {
     expect(e.outflows).toEqual([out(XLM_SAC, "10000000", ALICE)]);
     expect(e.fullyDecoded).toBe(true);
     expect(e.notes).toEqual([`fee bump: ${BOB} pays up to ${bump.fee} stroops (the inner transaction declares 100)`]);
+    expect(e.innerFee).toBe("100");
+  });
+
+  it("exposes the inner transaction's own fee: signed by the owner, it can be submitted without the bump", () => {
+    const inner = buildTx(OWNER, [Operation.payment({ destination: ALICE, asset: Asset.native(), amount: "0.0000001" })], { fee: "4000000000" });
+    // A hand-made envelope: the outer fee is far below what the inner transaction lets the network charge its source.
+    const wire = TransactionBuilder.buildFeeBumpTransaction(BOB, "4000000000", inner, NETWORK_PASSPHRASE).toEnvelope().toXdrObject();
+    if (wire.type !== 5) throw new Error("expected a fee bump envelope");
+    wire.feeBump.tx.fee = 200n;
+    const e = decode(xdr.TransactionEnvelope.fromXdrObject(wire).toXDR("base64"));
+    expect(e).toMatchObject({ source: OWNER, feeSource: BOB, declaredFee: "200", innerFee: "4000000000" });
+    // Not a fee bump: no inner fee, and the stored shape is unchanged.
+    expect("innerFee" in decode(inner)).toBe(false);
   });
 
   it("resolves muxed sources and destinations to their G… base", () => {

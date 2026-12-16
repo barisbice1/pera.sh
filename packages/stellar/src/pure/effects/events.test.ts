@@ -1,4 +1,4 @@
-import { nativeToScVal, rpc, TransactionBuilder, xdr } from "@stellar/stellar-sdk";
+import { Account, nativeToScVal, rpc, SorobanDataBuilder, TransactionBuilder, xdr } from "@stellar/stellar-sdk";
 import { NETWORK_PASSPHRASE, USDC, XLM_SAC } from "@pera/core/constants";
 import { describe, expect, it } from "vitest";
 import {
@@ -221,6 +221,18 @@ describe("decodeTransaction: simulation events", () => {
     expect(e.declaredFee).not.toBe(inner.fee);
     expect(e.outflows).toEqual([flow(XLM_SAC, "5", ALICE, "sac_event", true)]);
     expect(e.calls[0]).toMatchObject({ contract: XLM_SAC, fn: "transfer", root: true, authorizedByOwner: true });
+    expect(e.innerFee).toBe(inner.fee);
+  });
+
+  it("gives a fee-bumped Soroban transaction's inner fee with its resource fee", () => {
+    const inner = new TransactionBuilder(new Account(OWNER, "100"), { fee: "100", networkPassphrase: NETWORK_PASSPHRASE })
+      .addOperation(invoke(XLM_SAC, "transfer", [addr(OWNER), addr(ALICE), i128(5)]))
+      .setSorobanData(new SorobanDataBuilder().setResourceFee(500_000_000).build())
+      .setTimebounds(0, 0)
+      .build();
+    const bump = TransactionBuilder.buildFeeBumpTransaction(BOB, "100", inner, NETWORK_PASSPHRASE);
+    const e = decode(bump.toXdr(), simulation({ events: [sacTransfer(XLM_SAC, "native", OWNER, ALICE, 5)], minResourceFee: "900" }));
+    expect(e).toMatchObject({ feeSource: BOB, declaredFee: bump.fee, innerFee: "500000100", simulatedFee: "1000" });
   });
 
   it("does not trust a simulation fee that is not an amount", () => {
