@@ -21,7 +21,8 @@
     "cannot-do:report": "tsx tests/cannot-do/src/report.ts",
     "openapi": "tsx scripts/gen-openapi.ts",
     "dev:mock": "tsx scripts/dev-mock.ts",
-    "smoke:mcp": "tsx scripts/smoke-mcp.ts"
+    "smoke:mcp": "tsx scripts/smoke-mcp.ts",
+    "spike:soroswap": "tsx scripts/spike-soroswap.ts"
   },
   "devDependencies": {
     "@types/node": "22.20.8",
