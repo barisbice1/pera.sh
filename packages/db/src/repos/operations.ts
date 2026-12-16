@@ -3,9 +3,11 @@ import { PeraError, TOOLS, VERDICTS, type Tool, type Verdict } from "@pera/core"
 import type { DbOrTx, Row } from "../client";
 import {
   all,
+  canonicalIsoMs,
   checkStatuses,
   first,
   iso,
+  isDatetimeInputError,
   jsonParam,
   pageSize,
   str,
@@ -220,21 +222,30 @@ export interface OperationPage<R = JsonObject> {
 
 const encodeCursor = (o: { createdAt: string; id: string }): string => Buffer.from(JSON.stringify([o.createdAt, o.id])).toString("base64url");
 
+const invalidCursor = (): PeraError => new PeraError("invalid_cursor", "invalid cursor");
+
+/** Operation ids are UUIDs; a cursor id outside this shape (NUL included) never reaches SQL. */
+const CURSOR_ID_RE = /^[A-Za-z0-9_-]{1,100}$/;
+
+/** [createdAt, id] as encodeCursor writes them: createdAt exactly toISOString's form, in years 0001-9999. */
 function decodeCursor(cursor: string): { createdAt: string; id: string } {
+  let v: unknown;
   try {
-    const v: unknown = JSON.parse(Buffer.from(cursor, "base64url").toString("utf8"));
-    if (Array.isArray(v) && v.length === 2 && typeof v[0] === "string" && typeof v[1] === "string" && !Number.isNaN(Date.parse(v[0]))) {
-      return { createdAt: v[0], id: v[1] };
-    }
+    v = JSON.parse(Buffer.from(cursor, "base64url").toString("utf8"));
   } catch {
-    // fall through
+    throw invalidCursor();
   }
-  throw new PeraError("invalid_cursor", "invalid cursor");
+  if (!Array.isArray(v) || v.length !== 2) throw invalidCursor();
+  const [createdAt, id] = v as [unknown, unknown];
+  if (typeof createdAt !== "string" || canonicalIsoMs(createdAt) === null) throw invalidCursor();
+  if (typeof id !== "string" || !CURSOR_ID_RE.test(id)) throw invalidCursor();
+  return { createdAt, id };
 }
 
 /**
  * The Geçmiş screen (GET /v1/operations?verdict=&cursor=): newest first, deny included, keyset-paginated
- * on (created_at, id). Throws invalid_cursor for a malformed cursor.
+ * on (created_at, id). Throws invalid_cursor for a malformed cursor, and for one whose timestamp
+ * Postgres refuses after all.
  */
 export async function listOperations<R = JsonObject>(
   db: DbOrTx,
@@ -243,17 +254,24 @@ export async function listOperations<R = JsonObject>(
   const limit = pageSize(p.limit, 50, 200);
   const after = p.cursor ? decodeCursor(p.cursor) : null;
   const verdict = p.verdict ? checkStatuses("verdict", [p.verdict], VERDICTS)[0] : null;
-  const rows = await all(
-    db,
-    `select * from operations
-     where user_id = $1
-       and ($2::text is null or verdict = $2::text)
-       and ($3::timestamptz is null or (created_at, id) < ($3::timestamptz, $4::text))
-     order by created_at desc, id desc
-     limit $5`,
-    [p.userId, verdict, after?.createdAt ?? null, after?.id ?? null, limit + 1],
-    (r) => toOperation<R>(r),
-  );
+  let rows: Operation<R>[];
+  try {
+    rows = await all(
+      db,
+      `select * from operations
+       where user_id = $1
+         and ($2::text is null or verdict = $2::text)
+         and ($3::timestamptz is null or (created_at, id) < ($3::timestamptz, $4::text))
+       order by created_at desc, id desc
+       limit $5`,
+      [p.userId, verdict, after?.createdAt ?? null, after?.id ?? null, limit + 1],
+      (r) => toOperation<R>(r),
+    );
+  } catch (e) {
+    // The cursor's timestamp is the query's only datetime input.
+    if (after && isDatetimeInputError(e)) throw invalidCursor();
+    throw e;
+  }
   const items = rows.slice(0, limit);
   const last = items[items.length - 1];
   return { items, nextCursor: rows.length > limit && last ? encodeCursor(last) : null };

@@ -4,7 +4,7 @@ import net, { type AddressInfo } from "node:net";
 import { Writable } from "node:stream";
 import cors from "@fastify/cors";
 import { REDACT_PATHS } from "@pera/core";
-import { insertEvent } from "@pera/db";
+import { insertEvent, type DbOrTx } from "@pera/db";
 import { TEST_DB_TIMEOUT_MS } from "@pera/db/testing";
 import Fastify, { type FastifyInstance } from "fastify";
 import pino from "pino";
@@ -16,7 +16,7 @@ import { corsOptions } from "../server";
 import { createEventsService } from "../services/events";
 import type { EventsService, StreamEvent } from "../services/types";
 import { buildTestContext, fakeServices, TEST_NOW, type TestContext, type TestOwner } from "../testing";
-import { createEventsRoutes, decodeEventCursor, encodeEventCursor, EventCursor, MAX_EVENTS_PAGE, MAX_REPLAY, type EventsRoutesOptions } from "./events";
+import { createEventsRoutes, decodeEventCursor, encodeEventCursor, EventCursor, eventsPage, MAX_EVENTS_PAGE, MAX_REPLAY, type EventsRoutesOptions } from "./events";
 
 const DASHBOARD = "http://localhost:5173";
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
@@ -264,6 +264,10 @@ describe("events routes", () => {
       ["a timestamp that is not ISO", Buffer.from(JSON.stringify(["yesterday", []])).toString("base64url")],
       ["a date that does not exist", Buffer.from(JSON.stringify(["2026-02-30T00:00:00.000Z", []])).toString("base64url")],
       ["a timestamp without milliseconds", Buffer.from(JSON.stringify(["2026-12-14T12:00:00Z", []])).toString("base64url")],
+      ["a bare number Date.parse reads as a year", Buffer.from(JSON.stringify(["1", []])).toString("base64url")],
+      ["year 0, which Postgres has no room for", Buffer.from(JSON.stringify(["0000-06-01T00:00:00.000Z", []])).toString("base64url")],
+      ["the first instant of year 1 (one millisecond back is year 0)", Buffer.from(JSON.stringify(["0001-01-01T00:00:00.000Z", []])).toString("base64url")],
+      ["an expanded negative year", Buffer.from(JSON.stringify(["-000001-12-31T23:59:59.999Z", []])).toString("base64url")],
       ["non-string ids", Buffer.from(JSON.stringify([iso(TEST_NOW), [1, 2]])).toString("base64url")],
       ["too many ids", Buffer.from(JSON.stringify([iso(TEST_NOW), Array.from({ length: MAX_EVENTS_PAGE + 1 }, (_, i) => `id${i}`)])).toString("base64url")],
     ])("refuses a cursor with %s (400 invalid_cursor)", async (_what, cursor) => {
@@ -271,6 +275,16 @@ describe("events routes", () => {
       owner = await tc.createOwner({ fund: false });
       const res = await getJson(`/v1/events?cursor=${encodeURIComponent(cursor)}`, bearer(owner.identityToken));
       expect([res.status, (res.body.error as { code: string }).code]).toEqual([400, "invalid_cursor"]);
+    });
+
+    it("accepts the earliest cursor whose millisecond before is still a Postgres timestamp", async () => {
+      await start();
+      owner = await tc.createOwner({ fund: false });
+      await events.emit(owner.userId, "wallet.funded", { n: 1 });
+      const earliest = encodeEventCursor({ ts: "0001-01-01T00:00:00.001Z", ids: [] });
+      const res = await getJson(`/v1/events?cursor=${earliest}`, bearer(owner.identityToken));
+      expect(res.status).toBe(200);
+      expect((res.body.items as StreamEvent[]).map((e) => e.payload.n)).toEqual([1]);
     });
 
     it.each(["0", String(MAX_EVENTS_PAGE + 1), "abc", "1.5"])("refuses limit=%s (400 invalid_request)", async (limit) => {
@@ -474,6 +488,19 @@ describe("events routes", () => {
       ok.close();
     });
 
+    it("refuses a cursor Postgres could not replay from before redeeming the ticket", async () => {
+      await start();
+      owner = await tc.createOwner({ fund: false });
+      const ticket = await ticketFor(owner);
+      for (const ts of ["0001-01-01T00:00:00.000Z", "0000-06-01T00:00:00.000Z"]) {
+        const bad = await getJson(`/v1/events/stream?ticket=${ticket}&cursor=${encodeEventCursor({ ts, ids: [] })}`);
+        expect([bad.status, (bad.body.error as { code: string }).code], ts).toEqual([400, "invalid_cursor"]);
+      }
+      const ok = await openSse(streamUrl(ticket));
+      expect(ok.res.status).toBe(200);
+      ok.close();
+    });
+
     it(`ends a resumed stream after ${MAX_REPLAY} replayed events; the next connection gets the rest`, async () => {
       await start();
       owner = await tc.createOwner({ fund: false });
@@ -535,6 +562,27 @@ describe("events routes", () => {
       expect(res.status).toBe(404);
       expect(active).toBe(0);
     });
+  });
+});
+
+describe("eventsPage", () => {
+  const refusing = (code: string) =>
+    ({
+      kind: "pglite",
+      inTransaction: false,
+      query: async () => {
+        throw Object.assign(new Error("date/time input refused"), { code });
+      },
+    }) as unknown as DbOrTx;
+
+  it("answers invalid_cursor when Postgres still refuses the cursor's timestamp (22007, 22008)", async () => {
+    const cursor = encodeEventCursor({ ts: iso(TEST_NOW), ids: [] });
+    for (const code of ["22007", "22008"]) {
+      await expect(eventsPage(refusing(code), "user-1", { cursor }), code).rejects.toMatchObject({ code: "invalid_cursor" });
+    }
+    // Without a cursor such an error is not the caller's: it passes through, as does any other error.
+    await expect(eventsPage(refusing("22008"), "user-1", {})).rejects.toMatchObject({ code: "22008" });
+    await expect(eventsPage(refusing("57P01"), "user-1", { cursor })).rejects.toMatchObject({ code: "57P01" });
   });
 });
 

@@ -1,4 +1,5 @@
-import { createAgentToken, findAgentTokenBySecret, getAgentToken, hashAgentToken } from "@pera/db";
+import { randomUUID } from "node:crypto";
+import { createAgentToken, findAgentTokenBySecret, getAgentToken, hashAgentToken, LISTED_INACTIVE_AGENT_TOKENS, MAX_ACTIVE_AGENT_TOKENS } from "@pera/db";
 import { TEST_DB_TIMEOUT_MS } from "@pera/db/testing";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { connectionCommands } from "../connect";
@@ -22,6 +23,17 @@ afterAll(async () => {
   await h?.app.close();
   await tc?.close();
 });
+
+/** `n` tokens named "bulk 1".."bulk n", one second apart after NOW, in one statement. */
+async function bulkTokens(userId: string, n: number, o: { revokedAt?: Date; expiresAt?: Date }): Promise<void> {
+  await tc.db.query(
+    `insert into agent_tokens (id, user_id, name, token_hash, created_at, expires_at, revoked_at)
+     select gen_random_uuid()::text, $1, 'bulk ' || g, encode(sha256(convert_to($2 || ':' || g, 'UTF8')), 'hex'),
+            $3::timestamptz + make_interval(secs => g), $4::timestamptz, $5::timestamptz
+     from generate_series(1, $6::int) g`,
+    [userId, randomUUID(), NOW.toISOString(), o.expiresAt?.toISOString() ?? null, o.revokedAt?.toISOString() ?? null, n],
+  );
+}
 
 const mint = (owner: { identityToken: string }, payload: unknown, app = h.app) =>
   app.inject({ method: "POST", url: "/v1/agent-tokens", headers: bearer(owner.identityToken), payload: payload as object });
@@ -102,6 +114,26 @@ describe("POST /v1/agent-tokens", () => {
   it("works before the wallet exists", async () => {
     expect((await mint(newPrivyUser(tc), { name: "early" })).statusCode).toBe(201);
   });
+
+  it(`refuses a token past ${MAX_ACTIVE_AGENT_TOKENS} active ones with 409 too_many_agent_tokens; revoked and expired ones do not count`, async () => {
+    const owner = await tc.createOwner();
+    await bulkTokens(owner.userId, MAX_ACTIVE_AGENT_TOKENS - 1, {});
+    await bulkTokens(owner.userId, 3, { revokedAt: NOW });
+    await bulkTokens(owner.userId, 3, { expiresAt: NOW });
+    const last = (await mint(owner, { name: "fiftieth" })).json();
+    expect(last.token).toMatch(/^pat_/);
+
+    const refused = await mint(owner, { name: "one too many" });
+    expect(refused.statusCode).toBe(409);
+    expect(errorOf(refused)).toEqual({
+      code: "too_many_agent_tokens",
+      message: expect.stringMatching(/at most 50 active agent tokens/i),
+      details: { active: MAX_ACTIVE_AGENT_TOKENS, max: MAX_ACTIVE_AGENT_TOKENS },
+    });
+
+    await revoke(owner, last.id);
+    expect((await mint(owner, { name: "fits again" })).statusCode).toBe(201);
+  });
 });
 
 describe("GET /v1/agent-tokens", () => {
@@ -131,6 +163,21 @@ describe("GET /v1/agent-tokens", () => {
     const b = await tc.createOwner();
     await mint(a, { name: "a's" });
     expect((await list(b)).json().items).toEqual([]);
+  });
+
+  it("always lists every active token, even behind more than a hundred newer revoked ones", async () => {
+    const owner = await tc.createOwner();
+    const laptop = (await mint(owner, { name: "laptop" })).json();
+    await bulkTokens(owner.userId, 110, { revokedAt: NOW });
+
+    const { items } = (await list(owner)).json() as { items: { id: string; name: string; status: string }[] };
+    expect(items.at(-1)).toMatchObject({ id: laptop.id, name: "laptop", status: "active" });
+    expect(items.filter((t) => t.status === "active")).toHaveLength(1);
+    // Only the newest inactive ones, so the list stays short.
+    expect(items.filter((t) => t.status === "revoked")).toHaveLength(LISTED_INACTIVE_AGENT_TOKENS);
+    expect(items[0]!.name).toBe("bulk 110");
+    // It can still be revoked from the list.
+    expect((await revoke(owner, laptop.id)).json()).toMatchObject({ id: laptop.id, status: "revoked" });
   });
 });
 

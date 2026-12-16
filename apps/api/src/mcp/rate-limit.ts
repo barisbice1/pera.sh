@@ -1,8 +1,11 @@
 /**
  * Per-token limits on /mcp (plan 5.3 step 1, 5.8): at most 30 tools/call messages per rolling minute
- * and 5 requests in flight per pat_ token. A request over either limit is refused whole, before the
- * MCP server sees it, and consumes nothing. The state lives in this process's memory: every API
- * instance counts on its own, and a restart forgets the window.
+ * and 5 tool calls in flight per pat_ token. A JSON-RPC batch holds one concurrency slot per tools/call
+ * it carries (a request without one, such as tools/list, holds one), because the SDK runs a batch's
+ * calls side by side. A request over either limit is refused whole, before the MCP server sees it, and
+ * consumes nothing; one carrying more tool calls than could ever run at once is refused for good
+ * (batch_too_large). The state lives in this process's memory: every API instance counts on its own,
+ * and a restart forgets the window.
  */
 import type { Clock } from "../context";
 
@@ -17,21 +20,23 @@ export interface McpRateLimitOptions {
   callsPerWindow?: number;
   /** Length of the rolling window. Default 60 s. */
   windowMs?: number;
-  /** Requests of one token in flight at once. Default 5. */
+  /** Tool calls of one token in flight at once. Default 5. */
   maxConcurrent?: number;
 }
 
 export type McpAdmission =
   | { ok: true; release: () => void }
-  | { ok: false; reason: "calls_per_window" | "concurrency"; retryAfterSeconds: number; message: string };
+  | { ok: false; reason: "calls_per_window" | "concurrency"; retryAfterSeconds: number; message: string }
+  /** More tool calls in one request than the limits ever admit: retrying the same request cannot help. */
+  | { ok: false; reason: "batch_too_large"; maxToolCalls: number; message: string };
 
 export interface McpRateLimiter {
   /**
    * Admits one POST carrying `toolCalls` tools/call messages for `tokenId`. On ok the calls are counted
-   * in the window and the request holds a concurrency slot until release() (idempotent) is called.
+   * in the window and the request holds max(1, toolCalls) concurrency slots until release() (idempotent).
    */
   admit(tokenId: string, toolCalls: number): McpAdmission;
-  /** Calls counted in the current window and requests in flight, for one token. */
+  /** Calls counted in the current window and concurrency slots held, for one token. */
   usage(tokenId: string): { calls: number; inFlight: number };
 }
 
@@ -39,9 +44,12 @@ export function createMcpRateLimiter(opts: McpRateLimitOptions): McpRateLimiter 
   const limit = opts.callsPerWindow ?? MCP_CALLS_PER_WINDOW;
   const windowMs = opts.windowMs ?? MCP_WINDOW_MS;
   const maxConcurrent = opts.maxConcurrent ?? MCP_MAX_CONCURRENT;
+  /** The most tool calls one request may carry: more could never fit in the window or the slots. */
+  const maxPerRequest = Math.min(limit, maxConcurrent);
   const windowSeconds = Math.ceil(windowMs / 1000);
   /** Admission times of counted tools/call messages per token, oldest first. */
   const calls = new Map<string, number[]>();
+  /** Concurrency slots held per token. */
   const inFlight = new Map<string, number>();
 
   /** Drops entries that left the window; forgets tokens with none left so the map cannot grow without bound. */
@@ -55,12 +63,12 @@ export function createMcpRateLimiter(opts: McpRateLimitOptions): McpRateLimiter 
     return log;
   }
 
-  function releaser(tokenId: string): () => void {
+  function releaser(tokenId: string, slots: number): () => void {
     let released = false;
     return () => {
       if (released) return;
       released = true;
-      const left = (inFlight.get(tokenId) ?? 1) - 1;
+      const left = (inFlight.get(tokenId) ?? slots) - slots;
       if (left <= 0) inFlight.delete(tokenId);
       else inFlight.set(tokenId, left);
     };
@@ -68,20 +76,26 @@ export function createMcpRateLimiter(opts: McpRateLimitOptions): McpRateLimiter 
 
   return {
     admit(tokenId, toolCalls) {
+      if (toolCalls > maxPerRequest) {
+        return {
+          ok: false,
+          reason: "batch_too_large",
+          maxToolCalls: maxPerRequest,
+          message: `One request may carry at most ${maxPerRequest} tool calls: send the others in separate requests.`,
+        };
+      }
       const now = opts.clock.now();
+      const slots = Math.max(1, toolCalls);
       const running = inFlight.get(tokenId) ?? 0;
-      if (running >= maxConcurrent) {
+      if (running + slots > maxConcurrent) {
         return {
           ok: false,
           reason: "concurrency",
           retryAfterSeconds: 1,
-          message: `Too many requests at once: at most ${maxConcurrent} in flight per token. Wait for one to finish.`,
+          message: `Too many requests at once: at most ${maxConcurrent} tool calls in flight per token. Wait for one to finish.`,
         };
       }
       const log = current(tokenId, now);
-      if (toolCalls > limit) {
-        return { ok: false, reason: "calls_per_window", retryAfterSeconds: windowSeconds, message: `One request may carry at most ${limit} tool calls.` };
-      }
       if (toolCalls > 0 && log.length + toolCalls > limit) {
         // The call fits once enough of the oldest entries have left the window.
         const mustLeave = log.length + toolCalls - limit;
@@ -99,8 +113,8 @@ export function createMcpRateLimiter(opts: McpRateLimitOptions): McpRateLimiter 
         for (let i = 0; i < toolCalls; i++) entries.push(now);
         calls.set(tokenId, entries);
       }
-      inFlight.set(tokenId, running + 1);
-      return { ok: true, release: releaser(tokenId) };
+      inFlight.set(tokenId, running + slots);
+      return { ok: true, release: releaser(tokenId, slots) };
     },
 
     usage(tokenId) {

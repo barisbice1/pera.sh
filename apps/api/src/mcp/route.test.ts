@@ -1,3 +1,4 @@
+import type { Socket } from "node:net";
 import { PeraError } from "@pera/core";
 import { type Tool } from "@pera/core/types";
 import { TEST_DB_TIMEOUT_MS } from "@pera/db/testing";
@@ -95,6 +96,22 @@ function post(app: FastifyInstance, message: Record<string, unknown>, opts: { to
 const toolsCall = (app: FastifyInstance, opts: Parameters<typeof post>[2] = {}) =>
   post(app, { id: nextId++, method: "tools/call", params: { name: "pay", arguments: { reason: "r" } } }, opts);
 const toolsList = (app: FastifyInstance, opts: Parameters<typeof post>[2] = {}) => post(app, { id: nextId++, method: "tools/list", params: {} }, opts);
+
+/** A JSON-RPC batch of `calls` pay calls (batches are of the 2025-03-26 era). */
+function batch(app: FastifyInstance, calls: number) {
+  const messages = Array.from({ length: calls }, () => ({ jsonrpc: "2.0", id: nextId++, method: "tools/call", params: { name: "pay", arguments: { reason: "r" } } }));
+  return app.inject({
+    method: "POST",
+    url: "/mcp",
+    headers: {
+      "content-type": "application/json",
+      accept: "application/json, text/event-stream",
+      "mcp-protocol-version": "2025-03-26",
+      authorization: `Bearer ${TOKEN_A}`,
+    },
+    payload: JSON.stringify(messages),
+  });
+}
 
 /** The JSON-RPC result of an SSE response (legacy era). */
 function sseResult(body: string): Record<string, unknown> | undefined {
@@ -242,6 +259,119 @@ describe("POST /mcp limits", () => {
     for (const res of await Promise.all(slow)) expect(res.statusCode).toBe(200);
     await vi.waitFor(() => expect(limiter.usage(CALLER_A.tokenId).inFlight).toBe(0));
     expect((await toolsList(app)).statusCode).toBe(200);
+  });
+
+  it("holds one slot per tools/call of a batch: at most 5 tool calls in flight per token, however they are sent", async () => {
+    let release!: () => void;
+    const gate = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    let running = 0;
+    let peak = 0;
+    const runTool = vi.fn(async () => {
+      running += 1;
+      peak = Math.max(peak, running);
+      await gate;
+      running -= 1;
+      return DENIED;
+    });
+    const limiter = createMcpRateLimiter({ clock: tc.clock });
+    const { app } = await buildApp({ operations: { runTool } }, { limiter });
+
+    const four = batch(app, 4);
+    await vi.waitFor(() => expect(runTool).toHaveBeenCalledTimes(4));
+    expect(limiter.usage(CALLER_A.tokenId).inFlight).toBe(4);
+    // 4 + 2 > 5: the whole batch is refused and none of its calls runs.
+    const two = await batch(app, 2);
+    expect(two.statusCode).toBe(429);
+    expect(two.headers["retry-after"]).toBe("1");
+    expect(two.json()).toMatchObject({ error: { message: expect.stringMatching(/at most 5 tool calls in flight/), data: { code: "rate_limited" } }, id: null });
+    const one = toolsCall(app);
+    await vi.waitFor(() => expect(runTool).toHaveBeenCalledTimes(5));
+    expect((await toolsList(app)).statusCode).toBe(429);
+
+    release();
+    expect((await four).statusCode).toBe(200);
+    expect((await one).statusCode).toBe(200);
+    expect(peak).toBe(5);
+    await vi.waitFor(() => expect(limiter.usage(CALLER_A.tokenId)).toEqual({ calls: 5, inFlight: 0 }));
+  });
+
+  it("refuses a batch of more than 5 tools/call with 400 batch_too_large and runs none of it", async () => {
+    const runTool = vi.fn(async () => DENIED);
+    const limiter = createMcpRateLimiter({ clock: tc.clock });
+    const { app } = await buildApp({ operations: { runTool } }, { limiter });
+    const res = await batch(app, 6);
+    expect(res.statusCode).toBe(400);
+    expect(res.headers["retry-after"]).toBeUndefined();
+    expect(res.json()).toMatchObject({
+      jsonrpc: "2.0",
+      error: { code: -32000, message: expect.stringMatching(/^One request may carry at most 5 tool calls/), data: { code: "batch_too_large", max_tool_calls: 5 } },
+      id: null,
+    });
+    expect(runTool).not.toHaveBeenCalled();
+    expect(limiter.usage(CALLER_A.tokenId)).toEqual({ calls: 0, inFlight: 0 });
+
+    expect((await batch(app, 5)).statusCode).toBe(200);
+    expect(runTool).toHaveBeenCalledTimes(5);
+  });
+
+  it("keeps the slots of a client that went away until the tool calls it started have settled", async () => {
+    let release!: () => void;
+    const gate = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    let running = 0;
+    const held = <T>(result: T) =>
+      vi.fn(async () => {
+        running += 1;
+        await gate;
+        running -= 1;
+        return result;
+      });
+    const runTool = held(DENIED);
+    const waiting: ToolResult = { status: "waiting", operation_id: "op-1", tool: "pay", approval_id: "apr-1", approval_status: "pending", expires_at: "2026-12-14T12:15:00.000Z" };
+    const status = held(waiting);
+    const limiter = createMcpRateLimiter({ clock: tc.clock });
+    const { app } = await buildApp({ operations: { runTool }, approvals: { status } }, { limiter });
+    const sockets = new Set<Socket>();
+    app.server.on("connection", (socket: Socket) => {
+      sockets.add(socket);
+      socket.once("close", () => sockets.delete(socket));
+    });
+    const base = await app.listen({ port: 0, host: "127.0.0.1" });
+    const pay = { name: "pay", arguments: { reason: "r" } };
+    const send = (call: Record<string, unknown>, signal?: AbortSignal) =>
+      fetch(`${base}/mcp`, {
+        method: "POST",
+        headers: { "content-type": "application/json", accept: "application/json, text/event-stream", "mcp-protocol-version": "2025-06-18", authorization: `Bearer ${TOKEN_A}` },
+        body: JSON.stringify({ jsonrpc: "2.0", id: nextId++, method: "tools/call", params: call }),
+        ...(signal ? { signal } : {}),
+      });
+
+    // Four policy calls and an approval_status wait, then the client goes away from all five.
+    const calls = [pay, pay, pay, pay, { name: "approval_status", arguments: { approval_id: "apr-1", wait_seconds: 50 } }];
+    const aborts = calls.map(() => new AbortController());
+    const gone = calls.map((call, i) => send(call, aborts[i]!.signal).then((res) => res.body?.cancel()).catch(() => undefined));
+    await vi.waitFor(() => expect(running).toBe(5));
+    for (const a of aborts) a.abort();
+    await Promise.all(gone);
+    await vi.waitFor(() => expect(sockets.size).toBe(0));
+    // The five calls still run, so their slots stay taken: the token cannot start a sixth.
+    expect(running).toBe(5);
+    expect(limiter.usage(CALLER_A.tokenId).inFlight).toBe(5);
+    const sixth = await send(pay);
+    expect(sixth.status).toBe(429);
+    await sixth.body?.cancel();
+    expect(runTool).toHaveBeenCalledTimes(4);
+    expect(status).toHaveBeenCalledTimes(1);
+
+    release();
+    await vi.waitFor(() => expect(limiter.usage(CALLER_A.tokenId).inFlight).toBe(0));
+    const after = await send(pay);
+    expect(after.status).toBe(200);
+    await after.text();
+    expect(runTool).toHaveBeenCalledTimes(5);
   });
 
   it("frees the slot of every finished response, refused tool calls included", async () => {

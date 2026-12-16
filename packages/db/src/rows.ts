@@ -4,15 +4,33 @@ import type { Queryable, Row } from "./client";
 /** A JSON object as stored in a jsonb column. */
 export type JsonObject = { [key: string]: unknown };
 
-const bigintToString = (_key: string, v: unknown): unknown => (typeof v === "bigint" ? v.toString() : v);
+/**
+ * What jsonb cannot store: U+0000 (22P05, "unsupported Unicode escape sequence") and unpaired
+ * surrogates (22P02), both of which JSON.stringify writes as \u escapes.
+ */
+const UNSTORABLE_RE = /\u0000|[\ud800-\udbff](?![\udc00-\udfff])|(?<![\ud800-\udbff])[\udc00-\udfff]/g;
+const storable = (s: string): string => s.replace(UNSTORABLE_RE, "\ufffd");
+
+/** JSON.stringify replacer: bigint → base-10 string; every string and object key made storable. */
+function storableJson(_key: string, v: unknown): unknown {
+  if (typeof v === "bigint") return v.toString();
+  if (typeof v === "string") return storable(v);
+  if (typeof v === "object" && v !== null && !Array.isArray(v)) {
+    const keys = Object.keys(v);
+    if (keys.some((k) => storable(k) !== k)) return Object.fromEntries(keys.map((k) => [storable(k), (v as Record<string, unknown>)[k]]));
+  }
+  return v;
+}
 
 /**
  * JSON text for a `$n::jsonb` parameter (bigint becomes a base-10 string; undefined and null become
- * SQL NULL). Sending text keeps both drivers identical; see JSON_TYPE in client.ts.
+ * SQL NULL). U+0000 and unpaired surrogates become U+FFFD in every string and key, so a write of
+ * outside content (a paid resource's body, a tool's input) never fails on them. Sending text keeps
+ * both drivers identical; see JSON_TYPE in client.ts.
  */
 export function jsonParam(value: unknown): string | null {
   if (value === undefined || value === null) return null;
-  return JSON.stringify(value, bigintToString) ?? null;
+  return JSON.stringify(value, storableJson) ?? null;
 }
 
 /** ISO-8601 UTC string for a timestamptz parameter. */
@@ -24,6 +42,24 @@ export function timeParam(value: Date | string | number): string {
 
 export const timeParamOrNull = (value: Date | string | number | null | undefined): string | null =>
   value === null || value === undefined ? null : timeParam(value);
+
+/** 0001-01-01T00:00:00.000Z: the earliest instant a timestamptz parameter may name (Postgres has no year 0). */
+export const MIN_TIMESTAMP_MS = Date.parse("0001-01-01T00:00:00.000Z");
+
+const CANONICAL_ISO_RE = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$/;
+
+/**
+ * Milliseconds of `s` when it is written exactly as toISOString writes it, in the years 0001-9999 that
+ * this format and Postgres share; null for anything else ("1", year 0, "+010000-…", no milliseconds,
+ * Feb 30). Cursors are checked with it, so a hand-made one never reaches SQL as a timestamp Postgres
+ * cannot read.
+ */
+export function canonicalIsoMs(s: string): number | null {
+  if (!CANONICAL_ISO_RE.test(s)) return null;
+  const ms = Date.parse(s);
+  if (Number.isNaN(ms) || ms < MIN_TIMESTAMP_MS || new Date(ms).toISOString() !== s) return null;
+  return ms;
+}
 
 const AMOUNT_RE = /^(0|[1-9][0-9]{0,38})$/;
 
@@ -63,6 +99,12 @@ export function sqlState(e: unknown): string | undefined {
 }
 
 export const isUniqueViolation = (e: unknown): boolean => sqlState(e) === "23505";
+
+/** Postgres refused a datetime input: 22007 (invalid format) or 22008 (field out of range). */
+export function isDatetimeInputError(e: unknown): boolean {
+  const state = sqlState(e);
+  return state === "22007" || state === "22008";
+}
 
 /** Violated constraint: `constraint_name` on postgres.js errors, `constraint` on PGlite errors. */
 export function constraintName(e: unknown): string | undefined {

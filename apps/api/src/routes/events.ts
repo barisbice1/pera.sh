@@ -17,7 +17,7 @@
  */
 import { errorMessage, PeraError } from "@pera/core";
 import { IsoTimestampSchema } from "@pera/core/types";
-import { listEvents, type DbOrTx } from "@pera/db";
+import { listEvents, sqlState, type DbOrTx } from "@pera/db";
 import type { FastifyInstance, FastifyReply, FastifyRequest } from "fastify";
 import { z } from "zod";
 import type { RegisterRoutes, RouteDeps } from "../http/types";
@@ -40,6 +40,12 @@ interface Cursor {
 
 const invalidCursor = (): PeraError => new PeraError("invalid_cursor", "invalid cursor: pass back a nextCursor or an SSE event id unchanged");
 
+/**
+ * The earliest cursor timestamp: the replay reads from one millisecond before it, which must still be
+ * 0001-01-01T00:00:00.000Z or later (Postgres has no year 0; the format no year past 9999).
+ */
+const MIN_CURSOR_MS = Date.parse("0001-01-01T00:00:00.001Z");
+
 export function encodeEventCursor(c: Cursor): string {
   return Buffer.from(JSON.stringify([c.ts, c.ids])).toString("base64url");
 }
@@ -55,7 +61,7 @@ export function decodeEventCursor(cursor: string): Cursor {
   if (!Array.isArray(v) || v.length !== 2) throw invalidCursor();
   const [ts, ids] = v as [unknown, unknown];
   // Exactly toISOString's form, so cursor and event timestamps compare as strings.
-  if (typeof ts !== "string" || !IsoTimestampSchema.safeParse(ts).success) throw invalidCursor();
+  if (typeof ts !== "string" || !IsoTimestampSchema.safeParse(ts).success || Date.parse(ts) < MIN_CURSOR_MS) throw invalidCursor();
   if (!Array.isArray(ids) || ids.length > MAX_EVENTS_PAGE || !ids.every((id) => typeof id === "string" && id.length > 0 && id.length <= 64)) throw invalidCursor();
   return { ts, ids: ids as string[] };
 }
@@ -121,7 +127,15 @@ async function eventsAfter(db: DbOrTx, userId: string, after: Cursor | null, lim
   // listEvents is strictly after `since` with millisecond timestamps: one ms back includes the cursor's
   // own millisecond, whose already-seen ids are filtered out here.
   const seen = new Set(after.ids);
-  const rows = await listEvents(db, { userId, since: new Date(Date.parse(after.ts) - 1), limit: limit + after.ids.length });
+  let rows: Awaited<ReturnType<typeof listEvents>>;
+  try {
+    rows = await listEvents(db, { userId, since: new Date(Date.parse(after.ts) - 1), limit: limit + after.ids.length });
+  } catch (e) {
+    // The cursor's timestamp is the query's only datetime input: 22007 invalid format, 22008 out of range.
+    const state = sqlState(e);
+    if (state === "22007" || state === "22008") throw invalidCursor();
+    throw e;
+  }
   return rows
     .filter((e) => !(e.ts === after.ts && seen.has(e.id)))
     .slice(0, limit)

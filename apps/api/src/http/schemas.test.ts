@@ -207,6 +207,8 @@ describe("route error codes", () => {
     expect(statusFor("bad_signature")).toBe(400);
     expect(statusFor("invalid_xdr")).toBe(400);
     expect(statusFor("invalid_cursor")).toBe(400);
+    expect(statusFor("too_many_agent_tokens")).toBe(409);
+    expect(statusFor("batch_too_large")).toBe(400);
   });
 
   it("give tool and grant errors a client status instead of 500", () => {

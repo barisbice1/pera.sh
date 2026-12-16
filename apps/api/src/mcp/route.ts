@@ -15,7 +15,7 @@ import { createMcpServer } from "./server";
 export interface McpRouteOptions {
   /** The five policy tools (tools/index.ts in production, fakes in tests). */
   tools: ToolRegistry;
-  /** Default: 30 tools/call per minute and 5 in flight per token, on ctx.clock. */
+  /** Default: 30 tools/call per minute and 5 tool calls in flight per token, on ctx.clock. */
   limiter?: McpRateLimiter;
   /** approval_status progress interval; default 15 s. */
   progressIntervalMs?: number;
@@ -64,8 +64,41 @@ function toWebRequest(req: FastifyRequest, reply: FastifyReply, baseUrl: string)
   return new Request(new URL("/mcp", baseUrl), { method: req.method, headers, signal: abort.signal });
 }
 
-/** The caller travels to the per-request server factory as validated auth info. */
-const authInfoFor = (caller: AgentCaller): AuthInfo => ({ token: caller.tokenHash, clientId: caller.tokenId, scopes: [], extra: { caller } });
+/**
+ * A request's hold on its concurrency slots: released once its response has closed and every tool call
+ * it started has settled. A client that goes away does not stop a call already running, so that call
+ * keeps its slot until it is done.
+ */
+function slotHold(release: () => void): { responseClosed: () => void; toolCall: () => () => void } {
+  let open = 1; // the response
+  const once = (fn: () => void): (() => void) => {
+    let done = false;
+    return () => {
+      if (done) return;
+      done = true;
+      fn();
+    };
+  };
+  const settle = (): void => {
+    open -= 1;
+    if (open === 0) release();
+  };
+  return {
+    responseClosed: once(settle),
+    toolCall: () => {
+      open += 1;
+      return once(settle);
+    },
+  };
+}
+
+/** The caller and the request's tool-call hook travel to the per-request server factory as validated auth info. */
+const authInfoFor = (caller: AgentCaller, onToolCall: () => () => void): AuthInfo => ({
+  token: caller.tokenHash,
+  clientId: caller.tokenId,
+  scopes: [],
+  extra: { caller, onToolCall },
+});
 
 function callerFrom(authInfo: AuthInfo | undefined): AgentCaller {
   const caller = authInfo?.extra?.caller as Partial<AgentCaller> | undefined;
@@ -74,6 +107,11 @@ function callerFrom(authInfo: AuthInfo | undefined): AgentCaller {
     throw new Error("mcp: request without an authenticated caller");
   }
   return caller as AgentCaller;
+}
+
+function onToolCallFrom(authInfo: AuthInfo | undefined): (() => () => void) | undefined {
+  const hook = authInfo?.extra?.onToolCall;
+  return typeof hook === "function" ? (hook as () => () => void) : undefined;
 }
 
 function sdkLogger(log: Logger): SdkLogger {
@@ -92,8 +130,18 @@ export function createMcpRoutes(opts: McpRouteOptions): RegisterRoutes {
     const callers = new WeakMap<FastifyRequest, AgentCaller>();
 
     const handler = createMcpHandler(
-      ({ authInfo }) =>
-        createMcpServer({ ctx, services, tools, caller: callerFrom(authInfo), log, ...(opts.progressIntervalMs ? { progressIntervalMs: opts.progressIntervalMs } : {}) }),
+      ({ authInfo }) => {
+        const onToolCall = onToolCallFrom(authInfo);
+        return createMcpServer({
+          ctx,
+          services,
+          tools,
+          caller: callerFrom(authInfo),
+          log,
+          ...(opts.progressIntervalMs ? { progressIntervalMs: opts.progressIntervalMs } : {}),
+          ...(onToolCall ? { onToolCall } : {}),
+        });
+      },
       {
         legacy: "stateless",
         // Always SSE, in both eras: a submit can stay silent for about 90 s, and the SDK's keep-alive
@@ -124,19 +172,24 @@ export function createMcpRoutes(opts: McpRouteOptions): RegisterRoutes {
         const caller = callers.get(req);
         if (!caller) return reply.code(401).send(rpcError("token_invalid", "Missing agent token.", requestId(req.body)));
         const admission = limiter.admit(caller.tokenId, countToolCalls(req.body));
+        if (!admission.ok && admission.reason === "batch_too_large") {
+          // The same batch would never be admitted: a client error, not a rate limit to wait out.
+          return reply.code(400).send(rpcError("batch_too_large", admission.message, requestId(req.body), { max_tool_calls: admission.maxToolCalls }));
+        }
         if (!admission.ok) {
           return reply
             .code(429)
             .header("retry-after", String(admission.retryAfterSeconds))
             .send(rpcError("rate_limited", admission.message, requestId(req.body), { retry_after_seconds: admission.retryAfterSeconds }));
         }
-        // Released when the response ends or the client goes away, whichever comes first.
-        reply.raw.once("close", admission.release);
+        // Released once the response has ended (or the client has gone away) and every tool call it started has settled.
+        const hold = slotHold(admission.release);
+        reply.raw.once("close", hold.responseClosed);
         try {
-          const response = await handler.fetch(toWebRequest(req, reply, ctx.env.PUBLIC_API_URL), { authInfo: authInfoFor(caller), parsedBody: req.body });
+          const response = await handler.fetch(toWebRequest(req, reply, ctx.env.PUBLIC_API_URL), { authInfo: authInfoFor(caller, hold.toolCall), parsedBody: req.body });
           return reply.send(response);
         } catch (err) {
-          admission.release();
+          hold.responseClosed();
           log.error({ err: errorMessage(err) }, "mcp request failed");
           return reply.code(500).send(rpcError("internal", "Internal error.", requestId(req.body)));
         }

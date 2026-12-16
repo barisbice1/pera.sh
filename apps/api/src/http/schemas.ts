@@ -194,8 +194,8 @@ export const DASHBOARD_ROUTES: readonly RouteSpec[] = [
   { method: "POST", path: "/v1/grants/:id/signer-cleared", auth: "dashboard", summary: "Clean-up after expiry; returns the grant-clear transaction when pera.grant is still set", params: IdParams },
   { method: "GET", path: "/v1/grants/current", auth: "dashboard", summary: "The recorded or active grant, if any" },
   { method: "GET", path: "/v1/public/grants/:hash", auth: "public", summary: "The public rule JSON behind an on-chain grant hash", params: GrantHashParams },
-  { method: "GET", path: "/v1/agent-tokens", auth: "dashboard", summary: "The owner's agent tokens (never their hashes)" },
-  { method: "POST", path: "/v1/agent-tokens", auth: "dashboard", summary: "Mint a pat_ token (shown once) with its connection commands", body: AgentTokenCreateBody },
+  { method: "GET", path: "/v1/agent-tokens", auth: "dashboard", summary: "Every active agent token and the newest revoked or expired ones (never their hashes)" },
+  { method: "POST", path: "/v1/agent-tokens", auth: "dashboard", summary: "Mint a pat_ token (shown once) with its connection commands; 409 past 50 active tokens", body: AgentTokenCreateBody },
   { method: "DELETE", path: "/v1/agent-tokens/:id", auth: "dashboard", summary: "Revoke an agent token", params: IdParams },
   { method: "GET", path: "/v1/operations", auth: "dashboard", summary: "History: every tool call, deny included, newest first", query: OperationsQuery },
 ];

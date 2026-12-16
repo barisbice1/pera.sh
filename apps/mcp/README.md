@@ -97,7 +97,7 @@ pera's own answers, `denied` and `failed` included, pass through as they are. Er
 | Code | Meaning |
 |---|---|
 | `token_invalid` | pera refused `PERA_TOKEN` (missing, unknown, revoked or expired). Nothing ran. |
-| `rate_limited` | Over pera's per-token limit: 30 tool calls a minute, 5 requests at a time. Nothing ran. |
+| `rate_limited` | Over pera's per-token limit: 30 tool calls a minute, 5 tool calls at a time (each call in a batch counts). Nothing ran. |
 | `request_refused` | Another 4xx answer from pera or a proxy in front of it, such as a wrong `PERA_API_URL`. Nothing ran. |
 | `connect_refused` | pera refused the MCP handshake. Nothing ran. |
 | `pera_unreachable` | pera could not be reached, and the call was never sent or only reads. |

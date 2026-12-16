@@ -94,6 +94,17 @@ describe("operations", () => {
     });
   });
 
+  it("stores NUL and unpaired surrogates in request, effects and result as U+FFFD instead of failing the write", async () => {
+    // A paid resource's body reaches effects and result after the payment: that write must not fail on it.
+    const { user } = await seedUser(db);
+    const { operation } = await createOperation(db, { userId: user.id, tool: "pay", request: { url: "https://demo.example.com/\u0000" }, reason: "r", now: T0 });
+    expect(operation.request).toEqual({ url: "https://demo.example.com/�" });
+    const body = { untrusted: true, encoding: "utf8", data: "sunny\u0000 \ud800" };
+    const updated = await updateOperation(db, { id: operation.id, userId: user.id, patch: { effects: { outcomes: [{ result: { body } }] }, result: { body } } });
+    const stored = { ...body, data: "sunny� �" };
+    expect(updated).toMatchObject({ effects: { outcomes: [{ result: { body: stored } }] }, result: { body: stored } });
+  });
+
   it("enforces reason length, known tools and token-bound client_request_id", async () => {
     const { user } = await seedUser(db);
     expect(sqlState(await rejection(createOperation(db, { userId: user.id, tool: "pay", request, reason: "" })))).toBe("23514");
@@ -167,5 +178,48 @@ describe("listOperations", () => {
     await expect(listOperations(db, { userId: user.id, cursor: "not-a-cursor" })).rejects.toMatchObject({ code: "invalid_cursor" });
     const forged = Buffer.from(JSON.stringify(["yesterday", 1])).toString("base64url");
     await expect(listOperations(db, { userId: user.id, cursor: forged })).rejects.toMatchObject({ code: "invalid_cursor" });
+  });
+
+  it("refuses a hand-made cursor whose timestamp or id Postgres could not take, before querying", async () => {
+    const { user } = await seedUser(db);
+    const { operation } = await createOperation(db, { userId: user.id, tool: "pay", request, reason: "r", now: T0 });
+    const cursorOf = (ts: string, id = "00000000-0000-4000-8000-000000000000") => Buffer.from(JSON.stringify([ts, id])).toString("base64url");
+    for (const ts of [
+      "1", // Date.parse reads it (as 2001); Postgres does not
+      "2026",
+      "0000-01-01T00:00:00.000Z", // year 0: Postgres has none
+      "-000001-12-31T23:59:59.999Z",
+      "+010000-01-01T00:00:00.000Z",
+      "2026-12-13T10:00:00Z",
+      "2026-12-13T10:00:00.000+00:00",
+      "2026-12-13 10:00:00.000Z",
+      "2026-02-30T00:00:00.000Z",
+    ]) {
+      await expect(listOperations(db, { userId: user.id, cursor: cursorOf(ts) }), ts).rejects.toMatchObject({ code: "invalid_cursor" });
+    }
+    for (const id of ["", "op\u0000", "x".repeat(101), "a b"]) {
+      await expect(listOperations(db, { userId: user.id, cursor: cursorOf(T0.toISOString(), id) }), JSON.stringify(id)).rejects.toMatchObject({ code: "invalid_cursor" });
+    }
+    // The ends of the range toISOString and Postgres share are fine.
+    expect((await listOperations(db, { userId: user.id, cursor: cursorOf("0001-01-01T00:00:00.000Z") })).items).toEqual([]);
+    expect((await listOperations(db, { userId: user.id, cursor: cursorOf("9999-12-31T23:59:59.999Z") })).items.map((o) => o.id)).toEqual([operation.id]);
+  });
+
+  it("answers invalid_cursor when Postgres still refuses the cursor's timestamp (22007, 22008)", async () => {
+    const refusing = (code: string) =>
+      ({
+        kind: "pglite",
+        inTransaction: false,
+        query: async () => {
+          throw Object.assign(new Error("date/time input refused"), { code });
+        },
+      }) as unknown as Db;
+    const cursor = Buffer.from(JSON.stringify([T0.toISOString(), "op-1"])).toString("base64url");
+    for (const code of ["22007", "22008"]) {
+      await expect(listOperations(refusing(code), { userId: "u", cursor }), code).rejects.toMatchObject({ code: "invalid_cursor" });
+    }
+    // Without a cursor such an error is not the caller's: it passes through, as does any other error.
+    await expect(listOperations(refusing("22008"), { userId: "u" })).rejects.toMatchObject({ code: "22008" });
+    await expect(listOperations(refusing("57P01"), { userId: "u", cursor })).rejects.toMatchObject({ code: "57P01" });
   });
 });

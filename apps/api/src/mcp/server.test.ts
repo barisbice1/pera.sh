@@ -1,6 +1,6 @@
 import { PeraError } from "@pera/core";
 import { TOOLS, type Tool } from "@pera/core/types";
-import { upsertUser, type Grant } from "@pera/db";
+import { listOperations, upsertUser, type Grant } from "@pera/db";
 import { TEST_DB_TIMEOUT_MS } from "@pera/db/testing";
 import type { GrantRules } from "@pera/policy";
 import { StrKey } from "@stellar/stellar-sdk";
@@ -10,8 +10,20 @@ import { z } from "zod";
 import type { ApiEnv } from "../env";
 import { registerErrorHandler } from "../http/errors";
 import type { Authenticators } from "../http/types";
+import { createApprovalsService } from "../services/approvals";
+import { createOperationsService } from "../services/operations";
+import { createSigningService } from "../services/signing";
 import type { GrantView, Services } from "../services/types";
-import { activateTestGrant, buildTestContext, fakeServices, TEST_DEMO_CONTRACT_ID, TEST_DEMO_HOST, type ServiceOverrides, type TestContext } from "../testing";
+import {
+  activateTestGrant,
+  buildTestContext,
+  fakeServices,
+  recordingEvents,
+  TEST_DEMO_CONTRACT_ID,
+  TEST_DEMO_HOST,
+  type ServiceOverrides,
+  type TestContext,
+} from "../testing";
 import { decimalAmount, inputBase } from "../tools/common";
 import type { AgentCaller, ToolRegistry, ToolResult } from "../tools/types";
 import { createMcpRoutes } from "./route";
@@ -339,6 +351,92 @@ describe("MCP server over POST /mcp", () => {
   });
 });
 
+describe("control characters in tool arguments", () => {
+  const denied: ToolResult = { status: "denied", operation_id: "op-1", tool: "write", rule: "write_allowlist", reason: "The contract is not on the owner's write allowlist." };
+
+  it("refuses NUL and the other C0 control characters in any key or string of a policy tool's arguments, before the pipeline", async () => {
+    const runTool = vi.fn(async () => denied);
+    const app = await buildApp({ operations: { runTool } });
+    const write = (extra: Record<string, unknown>) => ({ reason: "r", contract_id: TEST_DEMO_CONTRACT_ID, function: "ping", ...extra });
+    const cases: [Tool, Record<string, unknown>, string][] = [
+      ["write", write({ reason: "a\u0000b" }), "reason: no control characters other than tab and line breaks"],
+      ["write", write({ client_request_id: "req\u0000" }), "client_request_id: no control characters other than tab and line breaks"],
+      ["write", write({ args: { note: ["fine", "x\u0000"] } }), "args.note.1: no control characters other than tab and line breaks"],
+      ["write", write({ args: { "no\u0000te": "x" } }), "args: no control characters in field names"],
+      ["write", { ...write({}), "reason\u0007": "x" }, "arguments: no control characters in field names"],
+      ["sign", { reason: "r", kind: "message", message: "ring \u0007" }, "message: no control characters other than tab and line breaks"],
+      ["pay", { reason: "r", url: "https://demo.pera.test/\u001b[2J" }, "url: no control characters other than tab and line breaks"],
+    ];
+    for (const [tool, args, message] of cases) {
+      const { result, response } = await callTool(app, tool, args);
+      expect(response?.error, message).toBeUndefined();
+      expect(result.isError).toBe(true);
+      expect(result.structuredContent).toBeUndefined();
+      expect(textJson(result)).toEqual({ error: { code: "invalid_request", message } });
+    }
+    expect(runTool).not.toHaveBeenCalled();
+  });
+
+  it("lets tab, LF and CR through in strings: reasons and messages are text", async () => {
+    const runTool = vi.fn(async () => denied);
+    const app = await buildApp({ operations: { runTool } });
+    const args = { reason: "line one\n\tline two\r\n", kind: "message", message: "Sign in to example.com\r\nNonce: 1\t2" };
+    const { result } = await callTool(app, "sign", args);
+    expect(result.structuredContent).toEqual(denied);
+    expect(runTool).toHaveBeenCalledWith(CALLER, "sign", args);
+  });
+});
+
+describe("control characters, through the real pipeline", () => {
+  /** A contract off the owner's write allowlist: a clean call ends denied, with its operations row. */
+  const OFF_LIST = StrKey.encodeContract(Buffer.alloc(32, 0x42));
+  const writeTool: ToolRegistry["write"] = {
+    ...fakeTool("write", { contract_id: z.string(), function: z.string(), args: z.record(z.string(), z.json()).optional() }),
+    requestFacts: (input) => {
+      const { contract_id, function: fn } = input as { contract_id: string; function: string };
+      return { tool: "write", contract: contract_id, fn };
+    },
+  };
+  const tools: ToolRegistry = { ...FAKE_TOOLS, write: writeTool };
+
+  async function pipelineApp() {
+    const owner = await tc.createOwner({ fund: false });
+    const { caller } = await tc.createAgent(owner.userId);
+    const events = recordingEvents({ clock: tc.clock });
+    const grants = fakeServices({}).grants;
+    const signing = createSigningService(tc.ctx, { grants, events });
+    const approvals = createApprovalsService(tc.ctx, { events, tools });
+    const operations = createOperationsService(tc.ctx, { events, grants, signing, approvals, tools });
+    const app = await buildApp({ operations, approvals }, { caller, tools });
+    const rows = async () => (await listOperations(tc.db, { userId: owner.userId })).items;
+    return { app, caller, operations, rows };
+  }
+
+  it("refuses NUL as invalid_request before any operations row, and records the same call without it", async () => {
+    const { app, caller, operations, rows } = await pipelineApp();
+    const write = (extra: Record<string, unknown>) => ({ reason: "ping it", contract_id: OFF_LIST, function: "ping", ...extra });
+    for (const extra of [{ reason: "a\u0000b" }, { client_request_id: "req\u0000" }, { args: { note: "x\u0000" } }]) {
+      const { result } = await callTool(app, "write", write(extra));
+      expect(result.isError, JSON.stringify(extra)).toBe(true);
+      expect(textJson(result)).toMatchObject({ error: { code: "invalid_request" } });
+    }
+    // The pipeline's own parse refuses reason and client_request_id too, for callers other than /mcp.
+    await expect(operations.runTool(caller, "write", write({ reason: "a\u0000b" }))).rejects.toMatchObject({ code: "invalid_request" });
+    await expect(operations.runTool(caller, "write", write({ client_request_id: "req\u0000" }))).rejects.toMatchObject({ code: "invalid_request" });
+    expect(await rows()).toEqual([]);
+
+    const status = await callTool(app, "approval_status", { approval_id: "\u0000" });
+    expect(textJson(status.result)).toEqual({ error: { code: "invalid_request", message: "approval_id: no control characters" } });
+
+    // Tab and line breaks are text: the call runs and is recorded as it came.
+    const clean = await callTool(app, "write", write({ reason: "ping it\nnow", args: { note: "line one\nline two" } }));
+    expect(clean.result.structuredContent).toMatchObject({ status: "denied", rule: "write_allowlist" });
+    const [row, ...more] = await rows();
+    expect(more).toEqual([]);
+    expect(row).toMatchObject({ reason: "ping it\nnow", verdict: "deny", request: { reason: "ping it\nnow", contract_id: OFF_LIST, args: { note: "line one\nline two" } } });
+  });
+});
+
 describe("approval_status", () => {
   const waiting: ToolResult = { status: "waiting", operation_id: "op-1", tool: "pay", approval_id: "apr-1", approval_status: "pending", expires_at: "2026-12-14T12:15:00.000Z" };
 
@@ -375,6 +473,9 @@ describe("approval_status", () => {
       [{ approval_id: "apr-1", wait_seconds: "10" }, /wait_seconds/],
       [{ approval_id: "   " }, /approval_id/],
       [{ approval_id: "apr-1", approvalId: "apr-1" }, /approvalId/],
+      [{ approval_id: "\u0000" }, /^approval_id: no control characters$/],
+      [{ approval_id: "apr\t1" }, /^approval_id: no control characters$/],
+      [{ operation_id: "op\u001f1" }, /^operation_id: no control characters$/],
     ];
     for (const [args, message] of cases) {
       const { result, response } = await callTool(app, "approval_status", args);

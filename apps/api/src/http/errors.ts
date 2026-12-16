@@ -32,6 +32,10 @@ const STATUS: Record<string, number> = {
   grant_state: 409,
   stale_card: 409,
   owner_tx_not_allowed: 400,
+  /** POST /mcp: a JSON-RPC batch with more tools/call messages than may run at once. */
+  batch_too_large: 400,
+  /** POST /v1/agent-tokens: the owner already holds the most active tokens allowed. */
+  too_many_agent_tokens: 409,
   body_too_large: 413,
   unsupported_media_type: 415,
   too_many_pending: 429,

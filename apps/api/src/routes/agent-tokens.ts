@@ -5,10 +5,20 @@
 /**
  * Agent tokens (plan 5.8): the pat_ tokens assistants use on /mcp. The token itself is returned once,
  * by POST, and never stored (only its SHA-256). Lists never show the hash either: grant rules publish
- * it, but the dashboard has no use for it.
+ * it, but the dashboard has no use for it. GET lists every active token, so each one can be seen,
+ * revoked and chosen for a grant, plus the newest revoked or expired ones; POST refuses a token past
+ * MAX_ACTIVE_AGENT_TOKENS active ones (409 too_many_agent_tokens).
  */
 import { PeraError } from "@pera/core";
-import { createAgentToken, getAgentToken, listAgentTokens, revokeAgentToken, type AgentToken } from "@pera/db";
+import {
+  createAgentToken,
+  getAgentToken,
+  LISTED_INACTIVE_AGENT_TOKENS,
+  listAgentTokens,
+  MAX_ACTIVE_AGENT_TOKENS,
+  revokeAgentToken,
+  type AgentToken,
+} from "@pera/db";
 import { connectionCommands, tryPrompt, type ConnectionCommands } from "../connect";
 import { AgentTokenCreateBody, IdParams } from "../http/schemas";
 import type { RegisterRoutes } from "../http/types";
@@ -49,7 +59,7 @@ export const registerAgentTokensRoutes: RegisterRoutes = (app, { ctx, auth }) =>
   app.get("/v1/agent-tokens", async (req): Promise<{ items: AgentTokenView[] }> => {
     const user = await auth.dashboard(req);
     const now = clockDate(ctx);
-    const tokens = await listAgentTokens(ctx.db, user.userId, { now });
+    const tokens = await listAgentTokens(ctx.db, user.userId, { now, inactiveLimit: LISTED_INACTIVE_AGENT_TOKENS });
     return { items: tokens.map((t) => agentTokenView(t, now)) };
   });
 
@@ -58,7 +68,7 @@ export const registerAgentTokensRoutes: RegisterRoutes = (app, { ctx, auth }) =>
     const body = AgentTokenCreateBody.parse(req.body);
     const now = clockDate(ctx);
     const expiresAt = new Date(now.getTime() + body.expiresInDays * DAY_MS);
-    const { token, secret } = await createAgentToken(ctx.db, { userId: user.userId, name: body.name, expiresAt, now });
+    const { token, secret } = await createAgentToken(ctx.db, { userId: user.userId, name: body.name, expiresAt, now, maxActive: MAX_ACTIVE_AGENT_TOKENS });
     const created: CreatedAgentToken = {
       id: token.id,
       name: token.name,

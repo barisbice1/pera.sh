@@ -9,6 +9,7 @@ import { McpServer, type CallToolResult, type ServerContext, type StandardSchema
 import { z } from "zod";
 import type { AppContext } from "../context";
 import type { Services } from "../services/types";
+import { CONTROL_CHARS, TEXT_CONTROL_CHARS } from "../tools/common";
 import type { AgentCaller, ToolDefinition, ToolRegistry, ToolResult } from "../tools/types";
 import { readWallet, WalletViewSchema } from "./wallet";
 
@@ -92,10 +93,18 @@ export const ToolResultSchema = z.discriminatedUnion("status", [
 const _resultsFit = (r: ToolResult): z.input<typeof ToolResultSchema> => r;
 void _resultsFit;
 
+/** An approval or operation id: any NUL or other control character is refused before a lookup. */
+const statusId = z
+  .string()
+  .trim()
+  .min(1)
+  .max(100)
+  .refine((s) => !CONTROL_CHARS.test(s), { error: "no control characters" });
+
 const ApprovalStatusInput = z
   .strictObject({
-    approval_id: z.string().trim().min(1).max(100).optional().describe("approval_id from a pending_approval result."),
-    operation_id: z.string().trim().min(1).max(100).optional().describe("operation_id, for a call that never had an approval (an auto bridge whose mint is pending)."),
+    approval_id: statusId.optional().describe("approval_id from a pending_approval result."),
+    operation_id: statusId.optional().describe("operation_id, for a call that never had an approval (an auto bridge whose mint is pending)."),
     wait_seconds: z
       .number()
       .int()
@@ -184,12 +193,44 @@ function errorContent(err: unknown, log: Logger, tool: string, readOnly: boolean
   return { content: textOf({ error: { code: "internal", message: readOnly ? INTERNAL_READ : INTERNAL_WRITE } }), isError: true };
 }
 
-const invalidRequest = (error: z.ZodError): CallToolResult => ({
-  content: textOf({
-    error: { code: "invalid_request", message: error.issues.map((i) => (i.path.length ? `${i.path.join(".")}: ${i.message}` : i.message)).join("; ") },
-  }),
-  isError: true,
-});
+const invalidRequestMessage = (message: string): CallToolResult => ({ content: textOf({ error: { code: "invalid_request", message } }), isError: true });
+
+const invalidRequest = (error: z.ZodError): CallToolResult =>
+  invalidRequestMessage(error.issues.map((i) => (i.path.length ? `${i.path.join(".")}: ${i.message}` : i.message)).join("; "));
+
+/**
+ * The first key or string in tool arguments that carries a C0 control character, as "<path>: <why>";
+ * null when there is none. Strings may hold tab, LF and CR (reasons and messages are text); keys none.
+ * NUL would fail the operations row's write in Postgres, and the others have no place on an approval
+ * card, so such arguments are refused before the pipeline records anything. Breadth-first over a flat
+ * list with parent links: deep nesting exhausts neither the stack nor memory, and only the reported
+ * path is ever spelled out.
+ */
+export function controlCharacterIssue(args: unknown): string | null {
+  const values: unknown[] = [args];
+  const parents: number[] = [-1];
+  const keys: string[] = [""];
+  const pathOf = (index: number): string => {
+    const parts: string[] = [];
+    for (let at = index; at > 0; at = parents[at]!) parts.push(keys[at]!);
+    return parts.length === 0 ? "arguments" : parts.reverse().join(".");
+  };
+  for (let i = 0; i < values.length; i++) {
+    const value = values[i];
+    if (typeof value === "string") {
+      if (TEXT_CONTROL_CHARS.test(value)) return `${pathOf(i)}: no control characters other than tab and line breaks`;
+    } else if (typeof value === "object" && value !== null) {
+      // Arrays too: their keys are the indexes.
+      for (const [key, item] of Object.entries(value)) {
+        if (CONTROL_CHARS.test(key)) return `${pathOf(i)}: no control characters in field names`;
+        values.push(item);
+        parents.push(i);
+        keys.push(key);
+      }
+    }
+  }
+  return null;
+}
 
 /** The caller with the MCP clientInfo (2026-07-28 requests carry it on every call), clipped; evidence only. */
 function withClientInfo(caller: AgentCaller, server: McpServer): AgentCaller {
@@ -230,6 +271,11 @@ export interface CreateMcpServerInput {
   /** Default 15 s (plan 5.4); tests pass a few milliseconds. */
   progressIntervalMs?: number;
   log?: Logger;
+  /**
+   * Called as each tool call starts; the function it returns is called once that call has settled. /mcp
+   * holds the request's concurrency slots until then, also after the client has gone away.
+   */
+  onToolCall?: () => () => void;
 }
 
 /** One MCP server for one request (stateless): the five policy tools, approval_status and wallet. */
@@ -238,6 +284,15 @@ export function createMcpServer(input: CreateMcpServerInput): McpServer {
   const log = input.log ?? ctx.log;
   const progressIntervalMs = input.progressIntervalMs ?? APPROVAL_PROGRESS_INTERVAL_MS;
   const server = new McpServer(MCP_SERVER_INFO, { instructions: MCP_INSTRUCTIONS, capabilities: { tools: {} } });
+  /** Runs one tool call, reported to onToolCall from its start until it settles. */
+  const tracked = async <T>(run: () => Promise<T>): Promise<T> => {
+    const settled = input.onToolCall?.();
+    try {
+      return await run();
+    } finally {
+      settled?.();
+    }
+  };
 
   for (const name of TOOLS) {
     const tool = tools[name];
@@ -246,13 +301,16 @@ export function createMcpServer(input: CreateMcpServerInput): McpServer {
     server.registerTool(
       name,
       { title: tool.title, description: tool.description, inputSchema: advertisedOnly(json), outputSchema: ToolResultSchema, annotations: POLICY_TOOL_ANNOTATIONS },
-      async (args: unknown) => {
-        try {
-          return toolResultContent(await services.operations.runTool(withClientInfo(caller, server), name satisfies Tool, args), log, name, false);
-        } catch (err) {
-          return errorContent(err, log, name, false);
-        }
-      },
+      async (args: unknown) =>
+        tracked(async () => {
+          const issue = controlCharacterIssue(args);
+          if (issue !== null) return invalidRequestMessage(issue);
+          try {
+            return toolResultContent(await services.operations.runTool(withClientInfo(caller, server), name satisfies Tool, args), log, name, false);
+          } catch (err) {
+            return errorContent(err, log, name, false);
+          }
+        }),
     );
   }
 
@@ -268,20 +326,21 @@ export function createMcpServer(input: CreateMcpServerInput): McpServer {
       outputSchema: ToolResultSchema,
       annotations: { readOnlyHint: true, openWorldHint: true },
     },
-    async (args: unknown, reqCtx: ServerContext) => {
-      const parsed = ApprovalStatusInput.safeParse(args ?? {});
-      if (!parsed.success) return invalidRequest(parsed.error);
-      const { approval_id, operation_id, wait_seconds = 0 } = parsed.data;
-      const ref = approval_id !== undefined ? { approvalId: approval_id } : { operationId: operation_id };
-      const stop = reportProgress(reqCtx, wait_seconds, progressIntervalMs);
-      try {
-        return toolResultContent(await services.approvals.status(caller, ref, wait_seconds), log, "approval_status", true);
-      } catch (err) {
-        return errorContent(err, log, "approval_status", true);
-      } finally {
-        stop();
-      }
-    },
+    async (args: unknown, reqCtx: ServerContext) =>
+      tracked(async () => {
+        const parsed = ApprovalStatusInput.safeParse(args ?? {});
+        if (!parsed.success) return invalidRequest(parsed.error);
+        const { approval_id, operation_id, wait_seconds = 0 } = parsed.data;
+        const ref = approval_id !== undefined ? { approvalId: approval_id } : { operationId: operation_id };
+        const stop = reportProgress(reqCtx, wait_seconds, progressIntervalMs);
+        try {
+          return toolResultContent(await services.approvals.status(caller, ref, wait_seconds), log, "approval_status", true);
+        } catch (err) {
+          return errorContent(err, log, "approval_status", true);
+        } finally {
+          stop();
+        }
+      }),
   );
 
   server.registerTool(
@@ -295,19 +354,20 @@ export function createMcpServer(input: CreateMcpServerInput): McpServer {
       outputSchema: WalletViewSchema,
       annotations: { readOnlyHint: true, openWorldHint: true },
     },
-    async () => {
-      try {
-        const view = await readWallet(ctx, services, caller);
-        const checked = WalletViewSchema.safeParse(view);
-        if (!checked.success) {
-          log.error({ tool: "wallet", paths: checked.error.issues.map((i) => i.path.join(".")) }, "mcp wallet view does not match its schema");
-          return { content: textOf({ error: { code: "internal", message: INTERNAL_READ } }), isError: true };
+    async () =>
+      tracked(async () => {
+        try {
+          const view = await readWallet(ctx, services, caller);
+          const checked = WalletViewSchema.safeParse(view);
+          if (!checked.success) {
+            log.error({ tool: "wallet", paths: checked.error.issues.map((i) => i.path.join(".")) }, "mcp wallet view does not match its schema");
+            return { content: textOf({ error: { code: "internal", message: INTERNAL_READ } }), isError: true };
+          }
+          return { content: textOf(view), structuredContent: view };
+        } catch (err) {
+          return errorContent(err, log, "wallet", true);
         }
-        return { content: textOf(view), structuredContent: view };
-      } catch (err) {
-        return errorContent(err, log, "wallet", true);
-      }
-    },
+      }),
   );
 
   return server;
