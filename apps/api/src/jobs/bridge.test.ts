@@ -141,6 +141,32 @@ describe("notifyBridgeTransfers", () => {
     expect((await row(s))?.notifiedAt).not.toBeNull();
   });
 
+  it("failed, requeued, then minted: the result says minted and drops the earlier mint_error", async () => {
+    const s = await seedBurned();
+    await markTransferFailed(tc.db, { userId: s.userId, operationId: s.operationId, error: "gave up after 60 attempts: Iris: pending_confirmations" });
+    expect(await notifyBridgeTransfers(tc.ctx, services())).toBe(1);
+    expect((await operation(s))?.result).toMatchObject({ result: { mint: "failed", mint_error: "gave up after 60 attempts: Iris: pending_confirmations" } });
+
+    // What bridge-resume --requeue writes (scripts/lib/bridge/requeue.ts): burned again, to be announced again.
+    await tc.db.query(
+      "update bridge_transfers set status = 'burned', attempts = 0, notified_at = null, last_error = $2, updated_at = $3 where operation_id = $1 and status = 'failed'",
+      [s.operationId, "requeued by bridge-resume; it had failed with: gave up after 60 attempts", new Date(tc.clock.now()).toISOString()],
+    );
+    const mintTx = await mint(s);
+    expect(await notifyBridgeTransfers(tc.ctx, services())).toBe(1);
+
+    const op = await operation(s);
+    expect(op?.status).toBe("succeeded");
+    expect(op?.result).toEqual({
+      ...s.stored,
+      status: "succeeded",
+      tx_hashes: [s.approveTx, s.burnTx, mintTx],
+      explorer: [stellarTxUrl(s.approveTx), stellarTxUrl(s.burnTx), `https://sepolia.basescan.org/tx/${mintTx}`],
+      result: { ...(s.stored as { result: object }).result, mint: "minted", mint_tx: mintTx, mint_explorer: `https://sepolia.basescan.org/tx/${mintTx}` },
+    });
+    expect(events.ofType("bridge.minted", s.userId).map((e) => e.payload["status"])).toEqual(["failed", "minted"]);
+  });
+
   it("retries a row whose event could not be sent, without counting the mint twice", async () => {
     const s = await seedBurned();
     const mintTx = await mint(s);

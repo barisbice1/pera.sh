@@ -43,15 +43,19 @@ function asObject(v: JsonValue): { [key: string]: JsonValue } {
   return v !== null && typeof v === "object" && !Array.isArray(v) ? v : {};
 }
 
-/** Minted: the bridge is done. The mint hash joins tx_hashes and explorer once, however often this runs. */
+/**
+ * Minted: the bridge is done. The mint hash joins tx_hashes and explorer once, however often this runs.
+ * A mint_error from an earlier give-up goes: after a requeue the mint landed, so it no longer applies.
+ */
 function withMint(stored: SettledResult, mintTx: string): SettledResult {
   const url = baseTxUrl(mintTx);
+  const { mint_error: _earlier, ...result } = asObject(stored.result);
   return {
     ...stored,
     status: "succeeded",
     tx_hashes: stored.tx_hashes.includes(mintTx) ? stored.tx_hashes : [...stored.tx_hashes, mintTx],
     explorer: stored.explorer.includes(url) ? stored.explorer : [...stored.explorer, url],
-    result: { ...asObject(stored.result), mint: "minted", mint_tx: mintTx, mint_explorer: url },
+    result: { ...result, mint: "minted", mint_tx: mintTx, mint_explorer: url },
   };
 }
 
