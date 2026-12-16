@@ -16,9 +16,12 @@
     "@pera/privy": "workspace:*",
     "@pera/stellar": "workspace:*",
     "@pera/swap": "workspace:*",
-    "@pera/x402": "workspace:*"
+    "@pera/x402": "workspace:*",
+    "@stellar/stellar-sdk": "17.5.0"
   },
   "devDependencies": {
-    "typescript": "5.9.3"
+    "fast-check": "4.11.0",
+    "typescript": "5.9.3",
+    "vitest": "5.1.2"
   }
 }

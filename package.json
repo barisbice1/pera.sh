@@ -16,7 +16,9 @@
     "dev:api": "pnpm --filter @pera/api dev",
     "dev:relayer": "pnpm --filter @pera/relayer dev",
     "dev:rs": "pnpm --filter @pera/resource-server dev",
-    "check:custody": "tsx scripts/check-no-custody.ts"
+    "check:custody": "tsx scripts/check-no-custody.ts",
+    "cannot-do": "vitest run tests/cannot-do --reporter=default --reporter=json --outputFile.json=tests/cannot-do/out/vitest.json",
+    "cannot-do:report": "tsx tests/cannot-do/src/report.ts"
   },
   "devDependencies": {
     "@types/node": "22.20.8",

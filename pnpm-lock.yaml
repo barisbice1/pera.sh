@@ -402,10 +402,19 @@ importers:
       '@pera/x402':
         specifier: workspace:*
         version: link:../../packages/x402
+      '@stellar/stellar-sdk':
+        specifier: 17.5.0
+        version: 17.5.0
     devDependencies:
+      fast-check:
+        specifier: 4.11.0
+        version: 4.11.0
       typescript:
         specifier: 5.9.3
         version: 5.9.3
+      vitest:
+        specifier: 5.1.2
+        version: 5.1.2(@opentelemetry/api@1.9.1)(@types/node@22.20.8)(vite@8.4.2(@types/node@22.20.8)(esbuild@0.28.2)(tsx@4.23.16))
 
 packages:
 
