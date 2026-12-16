@@ -57,6 +57,32 @@ describe("bridge transfers", () => {
     expect((await listTransfersToNotify(db)).map((t) => t.operationId)).not.toContain(op.id);
   });
 
+  it("records a progress check without counting an attempt", async () => {
+    const { user } = await seedUser(db);
+    const { op } = await approved(user.id);
+    await markTransferBurned(db, { userId: user.id, operationId: op.id, burnTx: "c".repeat(64), mintRecipient: RECIPIENT, destDomain: 6, now: at(1) });
+    expect(await recordTransferAttempt(db, { userId: user.id, operationId: op.id, error: "Iris: pending_confirmations", now: at(2) })).toMatchObject({ attempts: 1 });
+
+    const noted = await recordTransferAttempt(db, {
+      userId: user.id,
+      operationId: op.id,
+      error: "mint sent; no receipt yet",
+      countAttempt: false,
+      nonce: "0xnonce",
+      message: "0xmsg",
+      attestation: "0xatt",
+      now: at(3),
+    });
+    expect(noted).toMatchObject({ attempts: 1, lastError: "mint sent; no receipt yet", nonce: "0xnonce", message: "0xmsg", attestation: "0xatt", updatedAt: at(3).toISOString() });
+    expect(await recordTransferAttempt(db, { userId: user.id, operationId: op.id, error: "Iris: pending_confirmations", countAttempt: true, now: at(4) })).toMatchObject({
+      attempts: 2,
+      nonce: "0xnonce",
+    });
+
+    await markTransferFailed(db, { userId: user.id, operationId: op.id, error: "gave up" });
+    expect(await recordTransferAttempt(db, { userId: user.id, operationId: op.id, error: "late", countAttempt: false })).toBeNull();
+  });
+
   it("burned → failed is announced too", async () => {
     const { user } = await seedUser(db);
     const { op } = await approved(user.id);

@@ -3,18 +3,36 @@
  * Iris messages for the burn transaction → the attested message must be exactly the recorded burn
  * (destination domain 6, the row's mint_recipient and amount; pera's defaults for sender, token,
  * caller and finality) → usedNonces → MessageTransmitterV2.receiveMessage → minted with the mint
- * hash. @pera/cctp relayBurn does those checks and never sends a mint for a used nonce; this module
- * only schedules it and writes the outcome.
+ * hash. @pera/cctp relayBurn does those checks, never sends a mint for a used nonce and never sends
+ * a copy while the last one is pending; this module schedules it and writes the outcome.
  *
- * All state lives in the row (status, attempts, updated_at, nonce, message, attestation), so a
- * restart resumes where the last process stopped: the backoff is computed from the row, and a mint
- * that went out before the restart shows up as a used nonce. The only in-memory state is the hash
- * of a mint sent without a receipt yet, used when Iris does not report the mint hash.
+ * A transfer is failed only when, as far as this process can tell, its mint cannot have landed: a
+ * used nonce (or one that cannot be read) and a mint this process sent that is still pending keep it
+ * burned. Checks on a mint in flight or on a mint hash Iris has not reported yet are not attempts.
+ *
+ * The outcome state lives in the row (status, attempts, updated_at, nonce, message, attestation), so
+ * a restart resumes where the last process stopped: a mint that went out before the restart shows up
+ * as a used nonce. In memory only: the receiveMessage hashes sent per row (a copy is taken as the
+ * mint only when its receipt is a success) and the number of progress checks, which stretches the
+ * polling interval like attempts do. A restart forgets both: a second copy may go out while the first
+ * is pending (only one lands; a copy that reverts is never taken as the mint), and a mint from before
+ * the restart that is still pending does not keep a row at its attempt limit; only a used nonce (or
+ * one that cannot be read) does.
  */
 import { CCTP } from "@pera/core/constants";
 import { errorMessage, isPeraError } from "@pera/core/errors";
-import { formatProblems, relayBurn, type AttestedBurn, type BaseMinter, type IrisClient, type RelayOutcome } from "@pera/cctp";
+import {
+  formatProblems,
+  relayBurn,
+  successfulMint,
+  type AttestedBurn,
+  type BaseMinter,
+  type IrisClient,
+  type MintTxStatus,
+  type RelayOutcome,
+} from "@pera/cctp";
 import { listBurnedTransfers, markTransferFailed, markTransferMinted, recordTransferAttempt, type BridgeTransfer, type DbOrTx } from "@pera/db";
+import type { Hex } from "viem";
 
 /** The logger calls the relayer makes (pino's Logger fits). Fields never carry the key or a database URL. */
 export interface RelayerLog {
@@ -28,7 +46,7 @@ export interface RelayerOptions {
   /** The relayer's database (restricted role: bridge_transfers only). */
   db: DbOrTx;
   iris: Pick<IrisClient, "messages">;
-  minter: Pick<BaseMinter, "address" | "isNonceUsed" | "receiveMessage" | "gasBalance">;
+  minter: Pick<BaseMinter, "address" | "isNonceUsed" | "receiveMessage" | "transactionStatus" | "gasBalance">;
   log: RelayerLog;
   /** Epoch ms (default Date.now); tests drive it. */
   now?: () => number;
@@ -38,7 +56,11 @@ export interface RelayerOptions {
   fastAttempts?: number;
   /** Longest wait between two attempts (default 10 minutes). */
   maxBackoffMs?: number;
-  /** Attempts after which a transfer is given up as failed (default 60: about 7 hours with the defaults). */
+  /**
+   * Attempts after which a transfer is given up as failed (default 60: about 7 hours with the defaults).
+   * Checks on a mint in flight or on a mint hash not reported yet are not attempts, and a transfer is
+   * not given up while its nonce reads as used (or cannot be read) or a mint this process sent is pending.
+   */
   maxAttempts?: number;
   /** Warn when the gas account holds less than this, in wei (default 0.002 ETH). */
   gasWarnWei?: bigint;
@@ -103,12 +125,17 @@ function describe(err: unknown): string {
 
 const attestedFields = (a: AttestedBurn | null) => (a === null ? {} : { nonce: a.nonce, message: a.message, attestation: a.attestation });
 
+const WAITING_FOR_IRIS = "minted on Base Sepolia; waiting for Iris to report the mint transaction";
+const stillPending = (txHash: Hex) => `mint ${txHash} still pending; no other copy sent`;
+
 export function createRelayer(opts: RelayerOptions): Relayer {
   const { db, iris, minter, log } = opts;
   const now = opts.now ?? Date.now;
   const o = { ...DEFAULTS, ...definedOnly(opts) };
-  /** Mints sent without a receipt yet, by operation id. */
-  const sent = new Map<string, string>();
+  /** receiveMessage hashes sent per operation id, oldest first. */
+  const sent = new Map<string, Hex[]>();
+  /** Progress checks per operation id: they stretch the polling interval like attempts, without being attempts. */
+  const checks = new Map<string, number>();
   let lastGasCheck = Number.NEGATIVE_INFINITY;
   let inFlight: Promise<TickReport> | null = null;
   let timer: ReturnType<typeof setTimeout> | null = null;
@@ -117,7 +144,18 @@ export function createRelayer(opts: RelayerOptions): Relayer {
 
   const at = () => new Date(now());
   const ids = (row: BridgeTransfer) => ({ userId: row.userId, operationId: row.operationId });
-  const isDue = (row: BridgeTransfer) => Date.parse(row.updatedAt) + retryDelayMs(row.attempts, o) <= now();
+  const isDue = (row: BridgeTransfer) => Date.parse(row.updatedAt) + retryDelayMs(row.attempts + (checks.get(row.operationId) ?? 0), o) <= now();
+
+  function remember(row: BridgeTransfer, txHash: Hex): void {
+    const hashes = sent.get(row.operationId) ?? [];
+    if (!hashes.includes(txHash)) hashes.push(txHash);
+    sent.set(row.operationId, hashes);
+  }
+
+  function forget(row: BridgeTransfer): void {
+    sent.delete(row.operationId);
+    checks.delete(row.operationId);
+  }
 
   async function checkGas(): Promise<void> {
     if (now() - lastGasCheck < o.gasCheckMs) return;
@@ -136,52 +174,100 @@ export function createRelayer(opts: RelayerOptions): Relayer {
     // Keep what Iris attested: with it anyone can still relay the message by hand.
     if (attested) await recordTransferAttempt(db, { ...ids(row), error, ...attestedFields(attested), now: at() });
     await markTransferFailed(db, { ...ids(row), error, now: at() });
-    sent.delete(row.operationId);
+    forget(row);
     log.warn({ operationId: row.operationId, error }, "bridge transfer failed");
     return "failed";
   }
 
-  async function retryLater(row: BridgeTransfer, error: string, attested: AttestedBurn | null = null): Promise<RowResult> {
+  async function markMinted(row: BridgeTransfer, mintTx: Hex, attested: AttestedBurn | null, alreadyUsed: boolean): Promise<RowResult> {
+    await markTransferMinted(db, { ...ids(row), mintTx, ...attestedFields(attested), now: at() });
+    forget(row);
+    log.info({ operationId: row.operationId, mintTx, alreadyUsed }, "bridge transfer minted on Base Sepolia");
+    return "minted";
+  }
+
+  /** A mint in flight or a mint hash not reported yet: noted on the row without counting an attempt. */
+  async function noteProgress(row: BridgeTransfer, note: string, attested: AttestedBurn | null): Promise<RowResult> {
+    const updated = await recordTransferAttempt(db, { ...ids(row), error: note, ...attestedFields(attested), countAttempt: false, now: at() });
+    if (updated === null) forget(row);
+    else checks.set(row.operationId, (checks.get(row.operationId) ?? 0) + 1);
+    log.debug({ operationId: row.operationId, note }, "bridge transfer not settled yet");
+    return "pending";
+  }
+
+  async function retryLater(row: BridgeTransfer, error: string, attested: AttestedBurn | null): Promise<RowResult> {
     const updated = await recordTransferAttempt(db, { ...ids(row), error, ...attestedFields(attested), now: at() });
     // No longer burned: something else settled it meanwhile.
-    if (updated === null) return "pending";
+    if (updated === null) {
+      forget(row);
+      return "pending";
+    }
     if (updated.attempts < o.maxAttempts) {
       log.debug({ operationId: row.operationId, attempts: updated.attempts, error }, "bridge transfer not minted yet");
       return "pending";
     }
+    return outOfAttempts(row, updated.attempts, error, attested);
+  }
+
+  /**
+   * Out of attempts: failed only when the mint cannot have landed or still land. A used nonce makes the
+   * row minted (with a sent mint whose receipt is a success) or leaves it waiting for Iris's hash; a
+   * sent mint still pending keeps it waiting; a read that fails leaves it for the next tick.
+   */
+  async function outOfAttempts(row: BridgeTransfer, attempts: number, error: string, attested: AttestedBurn | null): Promise<RowResult> {
+    const mine = sent.get(row.operationId) ?? [];
+    const keep = (reason: string): RowResult => {
+      log.warn({ operationId: row.operationId, attempts, error, reason }, "bridge transfer out of attempts, but its mint may have landed: not given up");
+      return "pending";
+    };
+    if (attested) {
+      let used: boolean;
+      try {
+        used = await minter.isNonceUsed(attested.nonce);
+      } catch (err) {
+        return keep(`usedNonces could not be read: ${describe(err)}`);
+      }
+      if (used) {
+        const mintTx = await successfulMint(minter, mine);
+        return mintTx === null ? noteProgress(row, WAITING_FOR_IRIS, attested) : markMinted(row, mintTx, attested, true);
+      }
+    }
+    const last = mine.at(-1);
+    if (last !== undefined) {
+      let status: MintTxStatus;
+      try {
+        status = await minter.transactionStatus(last);
+      } catch (err) {
+        return keep(`the status of mint ${last} could not be read: ${describe(err)}`);
+      }
+      if (status === "pending") return noteProgress(row, stillPending(last), attested);
+      if (status === "success") return markMinted(row, last, attested, true);
+    }
     return giveUp(
       row,
-      `gave up after ${updated.attempts} attempts: ${error}. The burn is final on Stellar; its attested message can still be received on Base Sepolia by anyone.`,
+      `gave up after ${attempts} attempts: ${error}. The burn is final on Stellar; its attested message can still be received on Base Sepolia by anyone.`,
       null,
     );
   }
 
-  async function settle(row: BridgeTransfer, outcome: RelayOutcome): Promise<RowResult> {
+  /** known: the attested burn known in this tick (the row's saved message, then Iris's). */
+  async function settle(row: BridgeTransfer, outcome: RelayOutcome, known: AttestedBurn | null): Promise<RowResult> {
     switch (outcome.status) {
       case "waiting":
-        return retryLater(row, outcome.irisStatus === null ? "Iris has not seen the burn yet" : `Iris: ${outcome.irisStatus}`);
+        return retryLater(row, outcome.irisStatus === null ? "Iris has not seen the burn yet" : `Iris: ${outcome.irisStatus}`, known);
       case "rejected":
         return giveUp(row, `the attested message does not match the recorded burn, so it was not minted: ${formatProblems(outcome.problems)}`, outcome.attested);
       case "reverted":
         return retryLater(row, `mint ${outcome.txHash} reverted`, outcome.attested);
       case "submitted":
-        sent.set(row.operationId, outcome.txHash);
-        // Not counted against maxAttempts on its own: the next attempt reads usedNonces first.
-        await recordTransferAttempt(db, { ...ids(row), error: `mint ${outcome.txHash} sent; no receipt yet`, ...attestedFields(outcome.attested), now: at() });
-        return "pending";
-      case "minted": {
-        const mintTx = outcome.txHash ?? sent.get(row.operationId) ?? null;
-        if (mintTx === null) {
-          // The nonce is used (a mint sent before a restart, or someone else's) but no hash is known yet:
-          // Iris reports it shortly. Never given up: the USDC has arrived.
-          await recordTransferAttempt(db, { ...ids(row), error: "minted on Base Sepolia; waiting for Iris to report the mint transaction", ...attestedFields(outcome.attested), now: at() });
-          return "pending";
-        }
-        await markTransferMinted(db, { ...ids(row), mintTx, ...attestedFields(outcome.attested), now: at() });
-        sent.delete(row.operationId);
-        log.info({ operationId: row.operationId, mintTx, alreadyUsed: outcome.alreadyUsed }, "bridge transfer minted on Base Sepolia");
-        return "minted";
-      }
+        return noteProgress(row, `mint ${outcome.txHash} sent; no receipt yet`, outcome.attested);
+      case "in_flight":
+        return noteProgress(row, stillPending(outcome.txHash), outcome.attested);
+      case "minted":
+        // The nonce is used (a mint sent before a restart, a copy that lost the race, someone else's) but
+        // no hash is known yet: Iris reports it shortly. Never given up: the USDC has arrived.
+        if (outcome.txHash === null) return noteProgress(row, WAITING_FOR_IRIS, outcome.attested);
+        return markMinted(row, outcome.txHash, outcome.attested, outcome.alreadyUsed);
     }
   }
 
@@ -189,6 +275,7 @@ export function createRelayer(opts: RelayerOptions): Relayer {
     if (row.burnTx === null || row.mintRecipient === null || row.destDomain !== CCTP.baseSepoliaDomain) {
       return giveUp(row, `not a burn to Base Sepolia (dest_domain ${row.destDomain ?? "missing"}): the relayer mints only on domain ${CCTP.baseSepoliaDomain}`, null);
     }
+    let known = null as AttestedBurn | null;
     let outcome: RelayOutcome;
     try {
       outcome = await relayBurn({
@@ -196,12 +283,16 @@ export function createRelayer(opts: RelayerOptions): Relayer {
         minter,
         burnTxHash: row.burnTx,
         expect: { destinationDomain: CCTP.baseSepoliaDomain, mintRecipient: row.mintRecipient, amountStroops: BigInt(row.amount) },
+        saved: row,
+        sent: [...(sent.get(row.operationId) ?? [])],
+        onAttested: (attested) => (known = attested),
+        onSent: (txHash) => remember(row, txHash),
       });
     } catch (err) {
       // Iris or Base Sepolia unreachable, a malformed message, a reverting simulation: try again later.
-      return retryLater(row, describe(err));
+      return retryLater(row, describe(err), known);
     }
-    return settle(row, outcome);
+    return settle(row, outcome, known);
   }
 
   async function runTick(): Promise<TickReport> {

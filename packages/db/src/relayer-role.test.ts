@@ -53,6 +53,11 @@ describe("relayer role (sql/relayer-role.sql)", () => {
     expect(await asRelayer((tx) => recordTransferAttempt(tx, { userId, operationId: minted, error: null, nonce: "0x01", message: "0xmsg", attestation: "0xatt" }))).toMatchObject({
       attempts: 1,
     });
+    // Progress that is not a failed try (a mint in flight) keeps the count.
+    expect(await asRelayer((tx) => recordTransferAttempt(tx, { userId, operationId: minted, error: "mint in flight", countAttempt: false }))).toMatchObject({
+      attempts: 1,
+      lastError: "mint in flight",
+    });
     expect(await asRelayer((tx) => markTransferMinted(tx, { userId, operationId: minted, mintTx: `0x${"e".repeat(64)}` }))).toMatchObject({ status: "minted" });
     expect(await asRelayer((tx) => markTransferFailed(tx, { userId, operationId: failed, error: "nonce already used" }))).toMatchObject({ status: "failed" });
   });

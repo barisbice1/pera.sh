@@ -107,18 +107,29 @@ export interface IrisFields {
 
 /**
  * Relayer: counts one polling or mint attempt of a burned transfer, storing the error (null clears it)
- * and any Iris fields fetched so far (omitted fields keep their value). Null unless the transfer is burned.
+ * and any Iris fields fetched so far (omitted fields keep their value). countAttempt false stores the
+ * same without counting: a check on a mint in flight or on a mint hash not reported yet, which never
+ * uses up the relayer's attempts. Null unless the transfer is burned.
  */
 export const recordTransferAttempt = async (
   db: DbOrTx,
-  p: { userId: string; operationId: string; error?: string | null; now?: Date } & IrisFields,
+  p: { userId: string; operationId: string; error?: string | null; countAttempt?: boolean; now?: Date } & IrisFields,
 ): Promise<BridgeTransfer | null> =>
   first(
     db,
-    `update bridge_transfers set attempts = attempts + 1, last_error = $3,
+    `update bridge_transfers set attempts = attempts + $8, last_error = $3,
        nonce = coalesce($4, nonce), message = coalesce($5, message), attestation = coalesce($6, attestation), updated_at = $7
      where operation_id = $1 and user_id = $2 and status = 'burned' returning *`,
-    [p.operationId, p.userId, clip(p.error), p.nonce ?? null, p.message ?? null, p.attestation ?? null, timeParam(p.now ?? new Date())],
+    [
+      p.operationId,
+      p.userId,
+      clip(p.error),
+      p.nonce ?? null,
+      p.message ?? null,
+      p.attestation ?? null,
+      timeParam(p.now ?? new Date()),
+      p.countAttempt === false ? 0 : 1,
+    ],
     toTransfer,
   );
 

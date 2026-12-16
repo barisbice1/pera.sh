@@ -49,8 +49,35 @@ const block = {
   uncles: [],
 };
 
-/** Minimal Base Sepolia JSON-RPC: MessageTransmitterV2 calls are decoded and answered from `state`. */
-function mockChain(state: { used?: boolean; revertReason?: string; receipt?: "success" | "reverted" | "never"; down?: boolean }) {
+/** A receiveMessage transaction the node holds without a receipt. */
+const pooledTx = {
+  hash: TX_HASH,
+  from: GAS_ADDRESS,
+  to: BASE_SEPOLIA.messageTransmitterV2,
+  nonce: "0x7",
+  gas: "0x30d40",
+  maxFeePerGas: "0x77359400",
+  maxPriorityFeePerGas: "0x3b9aca00",
+  value: "0x0",
+  input: "0x57ecfd28",
+  type: "0x2",
+  chainId: "0x14a34",
+  accessList: [],
+  blockHash: null,
+  blockNumber: null,
+  transactionIndex: null,
+  v: "0x0",
+  yParity: "0x0",
+  r: `0x${"01".repeat(32)}`,
+  s: `0x${"02".repeat(32)}`,
+};
+
+/**
+ * Minimal Base Sepolia JSON-RPC: MessageTransmitterV2 calls are decoded and answered from `state`.
+ * pool: the node holds the sent transaction (without a receipt when receipt is "never"); poolDown:
+ * that lookup fails.
+ */
+function mockChain(state: { used?: boolean; revertReason?: string; receipt?: "success" | "reverted" | "never"; down?: boolean; pool?: boolean; poolDown?: boolean }) {
   const calls: Array<{ method: string; params: unknown }> = [];
   const request = async ({ method, params }: { method: string; params?: unknown }): Promise<unknown> => {
     calls.push({ method, params });
@@ -84,7 +111,8 @@ function mockChain(state: { used?: boolean; revertReason?: string; receipt?: "su
       case "eth_blockNumber":
         return "0x20";
       case "eth_getTransactionByHash":
-        return null;
+        if (state.poolDown) throw rpcError(-32603, "header not found");
+        return state.pool ? pooledTx : null;
       case "eth_getTransactionReceipt":
         if (state.receipt === "never") return null;
         return {
@@ -154,6 +182,28 @@ describe("createBaseMinter", () => {
   it("reports reverted and pending receipts", async () => {
     expect((await mockChain({ receipt: "reverted" }).minter.receiveMessage(MESSAGE, ATTESTATION)).status).toBe("reverted");
     expect(await mockChain({ receipt: "never" }).minter.receiveMessage(MESSAGE, ATTESTATION)).toEqual({ txHash: TX_HASH, status: "pending" });
+  });
+
+  it("reads where a sent transaction stands: receipt first, then the node's pool", async () => {
+    expect(await mockChain({ receipt: "success" }).minter.transactionStatus(TX_HASH)).toBe("success");
+    expect(await mockChain({ receipt: "reverted" }).minter.transactionStatus(TX_HASH)).toBe("reverted");
+    const pooled = mockChain({ receipt: "never", pool: true });
+    expect(await pooled.minter.transactionStatus(TX_HASH)).toBe("pending");
+    expect(pooled.methods()).toEqual(["eth_getTransactionReceipt", "eth_getTransactionByHash"]);
+    expect(pooled.calls[0]!.params).toEqual([TX_HASH]);
+    // Neither a receipt nor the transaction: it left the pool without landing.
+    expect(await mockChain({ receipt: "never" }).minter.transactionStatus(TX_HASH)).toBe("unknown");
+  });
+
+  it("maps a status read that fails to base_rpc_error", async () => {
+    await expect(mockChain({ down: true }).minter.transactionStatus(TX_HASH)).rejects.toMatchObject({
+      code: "base_rpc_error",
+      message: expect.stringContaining("receipt read failed"),
+    });
+    await expect(mockChain({ receipt: "never", poolDown: true }).minter.transactionStatus(TX_HASH)).rejects.toMatchObject({
+      code: "base_rpc_error",
+      message: expect.stringContaining("transaction read failed"),
+    });
   });
 
   it("does not send when the nonce is already used", async () => {

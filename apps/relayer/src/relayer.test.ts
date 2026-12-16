@@ -1,6 +1,6 @@
 import { randomBytes } from "node:crypto";
 import { PeraError } from "@pera/core";
-import { evmAddressToBytes32Hex, type BaseMinter, type IrisMessage, type MintResult } from "@pera/cctp";
+import { evmAddressToBytes32Hex, type BaseMinter, type IrisMessage, type MintResult, type MintTxStatus } from "@pera/cctp";
 import { createApprovedOnlyTransfer, getBridgeTransfer, markTransferBurned, type Db, type DbOrTx } from "@pera/db";
 import { openTestDb, seedOperation, seedUser, TEST_DB_TIMEOUT_MS } from "@pera/db/testing";
 import type { Hex } from "viem";
@@ -18,6 +18,9 @@ const RECIPIENT = "0x18762f1cb5871147ab83598956f695fa5dc4d03d";
 const AMOUNT = "3000000";
 const GAS_ACCOUNT = "0x1111111111111111111111111111111111111111";
 const OUR_MINT: Hex = `0x${"ab".repeat(32)}`;
+const TX1: Hex = `0x${"a1".repeat(32)}`;
+const TX2: Hex = `0x${"b2".repeat(32)}`;
+const WAITING_FOR_IRIS = "minted on Base Sepolia; waiting for Iris to report the mint transaction";
 const T0 = Date.parse("2026-12-14T12:00:00Z");
 
 const hex32 = (): string => randomBytes(32).toString("hex");
@@ -85,21 +88,46 @@ function fakeIris() {
   };
 }
 
-/** MessageTransmitterV2 as the relayer sees it: usedNonces, receiveMessage, the gas balance. */
-function fakeMinter(state: { used?: boolean; result?: MintResult | Error; gas?: bigint | Error } = {}) {
-  const calls = { isNonceUsed: [] as string[], receiveMessage: [] as [string, string][], gasBalance: 0 };
-  const minter: Pick<BaseMinter, "address" | "isNonceUsed" | "receiveMessage" | "gasBalance"> = {
+interface MinterState {
+  /** usedNonces; an Error makes the read fail. */
+  used?: boolean | Error;
+  result?: MintResult | Error;
+  /** What transactionStatus reports per hash; a hash receiveMessage returned defaults to its result's status. */
+  statuses: Map<string, MintTxStatus | Error>;
+  /** Runs after a send, before receiveMessage returns (another mint landing meanwhile). */
+  onSend?: () => void;
+  /** Runs during a status read, before it answers (a mint landing meanwhile). */
+  onStatusRead?: () => void;
+  gas?: bigint | Error;
+}
+
+/** MessageTransmitterV2 as the relayer sees it: usedNonces, receiveMessage, transaction status, the gas balance. */
+function fakeMinter(init: Partial<MinterState> = {}) {
+  const state: MinterState = { statuses: new Map(), ...init };
+  const calls = { isNonceUsed: [] as string[], receiveMessage: [] as [string, string][], transactionStatus: [] as string[], gasBalance: 0 };
+  const sentAs = new Map<string, MintTxStatus>();
+  const minter: Pick<BaseMinter, "address" | "isNonceUsed" | "receiveMessage" | "transactionStatus" | "gasBalance"> = {
     address: GAS_ACCOUNT,
     async isNonceUsed(nonce) {
       calls.isNonceUsed.push(nonce);
+      if (state.used instanceof Error) throw state.used;
       return state.used ?? false;
     },
     async receiveMessage(message, attestation) {
       calls.receiveMessage.push([message, attestation]);
       const r = state.result ?? { txHash: OUR_MINT, status: "success" };
       if (r instanceof Error) throw r;
+      sentAs.set(r.txHash, r.status);
       if (r.status === "success") state.used = true;
+      state.onSend?.();
       return r;
+    },
+    async transactionStatus(txHash) {
+      calls.transactionStatus.push(txHash);
+      const s = state.statuses.get(txHash) ?? sentAs.get(txHash) ?? "unknown";
+      state.onStatusRead?.();
+      if (s instanceof Error) throw s;
+      return s;
     },
     async gasBalance() {
       calls.gasBalance++;
@@ -118,7 +146,7 @@ function recordingLog() {
   return { lines, log, messages: (level: string) => lines.filter((l) => l.level === level).map((l) => l.msg) };
 }
 
-function setup(opts: Partial<RelayerOptions> & { minterState?: Parameters<typeof fakeMinter>[0] } = {}) {
+function setup(opts: Partial<RelayerOptions> & { minterState?: Partial<MinterState> } = {}) {
   const iris = fakeIris();
   const m = fakeMinter(opts.minterState);
   const logs = recordingLog();
@@ -240,27 +268,38 @@ describe("tick", () => {
 
   it("keeps waiting, never giving up, while the nonce is used but no mint hash is known", async () => {
     const s = await seedBurned();
-    const { relayer, iris } = setup({ maxAttempts: 2, minterState: { used: true } });
+    const { relayer, iris, minter } = setup({ maxAttempts: 2, minterState: { used: true } });
     iris.replies.set(s.burnTx, [complete()]);
     for (let i = 0; i < 4; i++) {
       expect(await relayer.tick()).toEqual(report({ burned: 1, tried: 1, pending: 1 }));
       clock += 5_000;
     }
-    expect(await row(s)).toMatchObject({ status: "burned", attempts: 4, lastError: "minted on Base Sepolia; waiting for Iris to report the mint transaction" });
+    // These checks are not attempts, so the limit stays out of reach.
+    expect(await row(s)).toMatchObject({ status: "burned", attempts: 0, lastError: WAITING_FOR_IRIS });
+
+    // The row holds the message: usedNonces is read before Iris, so an Iris outage changes nothing.
+    iris.replies.set(s.burnTx, new PeraError("iris_unavailable", "Iris request failed: HTTP 503"));
+    expect(await relayer.tick()).toEqual(report({ burned: 1, tried: 1, pending: 1 }));
+    expect(await row(s)).toMatchObject({ status: "burned", attempts: 0, lastError: WAITING_FOR_IRIS });
+
+    clock += 5_000;
     iris.replies.set(s.burnTx, [complete({ destinationMintTxHash: IRIS_MINT_TX })]);
     expect(await relayer.tick()).toEqual(report({ burned: 1, tried: 1, minted: 1 }));
     expect((await row(s))?.mintTx).toBe(IRIS_MINT_TX);
+    expect(minter.calls.receiveMessage).toEqual([]);
   });
 
-  it("records a mint sent without a receipt once its nonce shows as used", async () => {
+  it("records a mint sent without a receipt once its receipt is a success", async () => {
     const s = await seedBurned();
     const { relayer, iris, minter } = setup({ minterState: { result: { txHash: OUR_MINT, status: "pending" } } });
     iris.replies.set(s.burnTx, [complete()]);
 
     expect(await relayer.tick()).toEqual(report({ burned: 1, tried: 1, pending: 1 }));
-    expect(await row(s)).toMatchObject({ status: "burned", attempts: 1, nonce: NONCE, lastError: `mint ${OUR_MINT} sent; no receipt yet` });
+    expect(await row(s)).toMatchObject({ status: "burned", attempts: 0, nonce: NONCE, lastError: `mint ${OUR_MINT} sent; no receipt yet` });
 
+    // The mint lands: the nonce reads as used and its receipt is a success. Iris has no hash yet.
     minter.state.used = true;
+    minter.state.statuses.set(OUR_MINT, "success");
     clock += 5_000;
     expect(await relayer.tick()).toEqual(report({ burned: 1, tried: 1, minted: 1 }));
     expect(await row(s)).toMatchObject({ status: "minted", mintTx: OUR_MINT });
@@ -274,17 +313,19 @@ describe("tick", () => {
     first.iris.replies.set(sent.burnTx, [complete()]);
     await first.relayer.tick();
     await first.relayer.stop();
+    expect(await row(sent)).toMatchObject({ attempts: 0, nonce: NONCE });
     expect(await row(waiting)).toMatchObject({ attempts: 1 });
 
     // A new process: nothing in memory, the mint went through meanwhile.
     const second = setup({ minterState: { used: true } });
     second.iris.replies.set(sent.burnTx, [complete({ destinationMintTxHash: IRIS_MINT_TX })]);
-    // The backoff comes from the rows: nothing is due right after the restart.
-    expect(await second.relayer.tick()).toEqual(report({ burned: 2 }));
-    clock += 5_000;
-    expect(await second.relayer.tick()).toEqual(report({ burned: 2, tried: 2, minted: 1, pending: 1 }));
+    // The backoff comes from the rows: the waiting row is not due right after the restart. The row
+    // with a mint in flight used no attempt, so it is checked at once: its stored nonce reads as used.
+    expect(await second.relayer.tick()).toEqual(report({ burned: 2, tried: 1, minted: 1 }));
     expect(await row(sent)).toMatchObject({ status: "minted", mintTx: IRIS_MINT_TX });
     expect(second.minter.calls.receiveMessage).toEqual([]);
+    clock += 5_000;
+    expect(await second.relayer.tick()).toEqual(report({ burned: 1, tried: 1, pending: 1 }));
     expect(await row(waiting)).toMatchObject({ status: "burned", attempts: 2 });
   });
 
@@ -365,6 +406,222 @@ describe("tick", () => {
     const [a, b] = await Promise.all([relayer.tick(), relayer.tick()]);
     expect(a).toBe(b);
     expect(iris.calls).toEqual([s.burnTx]);
+  });
+});
+
+describe("never failing a transfer whose mint may have landed", () => {
+  /** Polls Iris while it has not attested, leaving `left` attempts of `maxAttempts`. */
+  async function useAttempts(relayer: ReturnType<typeof setup>["relayer"], n: number) {
+    for (let i = 0; i < n; i++) {
+      expect(await relayer.tick()).toMatchObject({ tried: 1, pending: 1 });
+      clock += 5_000;
+    }
+  }
+
+  it("keeps a transfer whose nonce is used when Iris fails at the attempt limit, then mints it with Iris's hash", async () => {
+    const s = await seedBurned();
+    const { relayer, iris, minter } = setup({ maxAttempts: 3, minterState: { result: { txHash: TX1, status: "pending" } } });
+    await useAttempts(relayer, 2);
+    iris.replies.set(s.burnTx, [complete()]);
+    // TX1 goes out without a receipt: a check on it is not an attempt.
+    expect(await relayer.tick()).toEqual(report({ burned: 1, tried: 1, pending: 1 }));
+    expect(await row(s)).toMatchObject({ status: "burned", attempts: 2, nonce: NONCE, lastError: `mint ${TX1} sent; no receipt yet` });
+
+    // Someone else's mint lands first (TX1 reverts with "Nonce already used") and Iris starts failing.
+    minter.state.used = true;
+    minter.state.statuses.set(TX1, "reverted");
+    iris.replies.set(s.burnTx, new PeraError("iris_http_error", "Iris returned HTTP 502"));
+    for (let i = 0; i < 2; i++) {
+      clock += 5_000;
+      expect(await relayer.tick()).toEqual(report({ burned: 1, tried: 1, pending: 1 }));
+      expect(await row(s)).toMatchObject({ status: "burned", attempts: 2, mintTx: null, lastError: WAITING_FOR_IRIS });
+    }
+
+    clock += 5_000;
+    iris.replies.set(s.burnTx, [complete({ destinationMintTxHash: IRIS_MINT_TX })]);
+    expect(await relayer.tick()).toEqual(report({ burned: 1, tried: 1, minted: 1 }));
+    expect(await row(s)).toMatchObject({ status: "minted", mintTx: IRIS_MINT_TX });
+    expect(minter.calls.receiveMessage).toHaveLength(1);
+  });
+
+  it("does not give up while usedNonces cannot be read at the attempt limit", async () => {
+    const s = await seedBurned();
+    const { relayer, iris, minter, logs } = setup({ maxAttempts: 3 });
+    await useAttempts(relayer, 2);
+    iris.replies.set(s.burnTx, [complete()]);
+    minter.state.used = new PeraError("base_rpc_error", "Base Sepolia usedNonces read failed: timeout");
+    expect(await relayer.tick()).toEqual(report({ burned: 1, tried: 1, pending: 1 }));
+    // What Iris attested is kept, and the row waits for the next tick.
+    expect(await row(s)).toMatchObject({ status: "burned", attempts: 3, nonce: NONCE, message: MESSAGE, lastError: "base_rpc_error: Base Sepolia usedNonces read failed: timeout" });
+    expect(logs.messages("warn")).toContain("bridge transfer out of attempts, but its mint may have landed: not given up");
+
+    clock += 5_000;
+    expect(await relayer.tick()).toEqual(report({ burned: 1, tried: 1, pending: 1 }));
+    expect(await row(s)).toMatchObject({ status: "burned", attempts: 4 });
+
+    // Base Sepolia answers again: the message was received meanwhile (by hand), and Iris reports the mint.
+    minter.state.used = true;
+    iris.replies.set(s.burnTx, [complete({ destinationMintTxHash: IRIS_MINT_TX })]);
+    clock += 5_000;
+    expect(await relayer.tick()).toEqual(report({ burned: 1, tried: 1, minted: 1 }));
+    expect(await row(s)).toMatchObject({ status: "minted", mintTx: IRIS_MINT_TX });
+    expect(minter.calls.receiveMessage).toEqual([]);
+  });
+
+  it("takes a copy that reverts because the nonce was used meanwhile as minted, even at the attempt limit", async () => {
+    const s = await seedBurned();
+    const { relayer, iris, minter } = setup({ maxAttempts: 3, minterState: { result: { txHash: TX1, status: "reverted" } } });
+    await useAttempts(relayer, 2);
+    iris.replies.set(s.burnTx, [complete()]);
+    // Another mint lands between the usedNonces read and TX1, so TX1 reverts with "Nonce already used".
+    minter.state.onSend = () => {
+      minter.state.used = true;
+    };
+    expect(await relayer.tick()).toEqual(report({ burned: 1, tried: 1, pending: 1 }));
+    expect(await row(s)).toMatchObject({ status: "burned", attempts: 2, mintTx: null, lastError: WAITING_FOR_IRIS });
+
+    clock += 5_000;
+    iris.replies.set(s.burnTx, [complete({ destinationMintTxHash: IRIS_MINT_TX })]);
+    expect(await relayer.tick()).toEqual(report({ burned: 1, tried: 1, minted: 1 }));
+    expect(await row(s)).toMatchObject({ status: "minted", mintTx: IRIS_MINT_TX });
+    expect(minter.calls.receiveMessage).toHaveLength(1);
+  });
+
+  it("gives up at the attempt limit once the nonce reads as unused and no sent mint is pending", async () => {
+    const s = await seedBurned();
+    const { relayer, iris, minter } = setup({ maxAttempts: 3, minterState: { result: { txHash: TX1, status: "pending" } } });
+    await useAttempts(relayer, 2);
+    iris.replies.set(s.burnTx, [complete()]);
+    await relayer.tick();
+    // TX1 left the pool without landing, and Iris fails from now on.
+    minter.state.statuses.set(TX1, "unknown");
+    iris.replies.set(s.burnTx, new PeraError("iris_unavailable", "Iris request failed: HTTP 503"));
+    clock += 5_000;
+    expect(await relayer.tick()).toEqual(report({ burned: 1, tried: 1, failed: 1 }));
+    expect((await row(s))?.lastError).toMatch(/^gave up after 3 attempts: iris_unavailable: Iris request failed: HTTP 503\. The burn is final on Stellar/);
+  });
+
+  it("keeps a transfer at the attempt limit while a sent mint is still pending", async () => {
+    const s = await seedBurned();
+    const { relayer, iris, minter } = setup({ maxAttempts: 3, minterState: { result: { txHash: TX1, status: "pending" } } });
+    await useAttempts(relayer, 2);
+    iris.replies.set(s.burnTx, [complete()]);
+    await relayer.tick();
+    // TX1 is still pending, but the status read fails once: unknown, so nothing is sent or given up.
+    minter.state.statuses.set(TX1, new PeraError("base_rpc_error", "Base Sepolia receipt read failed: timeout"));
+    clock += 5_000;
+    expect(await relayer.tick()).toEqual(report({ burned: 1, tried: 1, pending: 1 }));
+    expect(await row(s)).toMatchObject({ status: "burned", attempts: 3 });
+    minter.state.statuses.set(TX1, "pending");
+    clock += 5_000;
+    expect(await relayer.tick()).toEqual(report({ burned: 1, tried: 1, pending: 1 }));
+    expect(await row(s)).toMatchObject({ status: "burned", attempts: 3, lastError: `mint ${TX1} still pending; no other copy sent` });
+    expect(minter.calls.receiveMessage).toHaveLength(1);
+
+    minter.state.used = true;
+    minter.state.statuses.set(TX1, "success");
+    clock += 5_000;
+    expect(await relayer.tick()).toEqual(report({ burned: 1, tried: 1, minted: 1 }));
+    expect(await row(s)).toMatchObject({ status: "minted", mintTx: TX1 });
+  });
+
+  it.each([
+    { meanwhile: "TX1 landed", used: true, tx1: "success", result: { minted: 1 }, row: { status: "minted", mintTx: TX1 } },
+    { meanwhile: "TX1 landed, usedNonces lags", used: false, tx1: "success", result: { minted: 1 }, row: { status: "minted", mintTx: TX1 } },
+    { meanwhile: "another mint landed, TX1 reverted", used: true, tx1: "reverted", result: { pending: 1 }, row: { status: "burned", mintTx: null, lastError: WAITING_FOR_IRIS } },
+    { meanwhile: "nothing landed, TX1 still pending", used: false, tx1: "pending", result: { pending: 1 }, row: { status: "burned", lastError: `mint ${TX1} still pending; no other copy sent` } },
+  ] as const)("reads the mint again before giving up when a step fails at the attempt limit: $meanwhile", async ({ used, tx1, result, row: expected }) => {
+    const s = await seedBurned();
+    const { relayer, iris, minter } = setup({ maxAttempts: 3, minterState: { result: { txHash: TX1, status: "pending" } } });
+    await useAttempts(relayer, 2);
+    iris.replies.set(s.burnTx, [complete()]);
+    await relayer.tick();
+    // The step's status read of TX1 fails, which uses the last attempt; the chain moves on during that read.
+    minter.state.statuses.set(TX1, new PeraError("base_rpc_error", "Base Sepolia receipt read failed: timeout"));
+    minter.state.onStatusRead = () => {
+      minter.state.onStatusRead = undefined;
+      minter.state.used = used;
+      minter.state.statuses.set(TX1, tx1);
+    };
+    clock += 5_000;
+    expect(await relayer.tick()).toEqual(report({ burned: 1, tried: 1, ...result }));
+    expect(await row(s)).toMatchObject({ ...expected, attempts: 3 });
+    expect(minter.calls.receiveMessage).toHaveLength(1);
+  });
+});
+
+describe("one mint in flight at a time", () => {
+  it("sends no second copy while the first mint is pending, then records it once its receipt is a success", async () => {
+    const s = await seedBurned();
+    const { relayer, iris, minter } = setup({ minterState: { result: { txHash: TX1, status: "pending" } } });
+    iris.replies.set(s.burnTx, [complete()]);
+    expect(await relayer.tick()).toEqual(report({ burned: 1, tried: 1, pending: 1 }));
+
+    // TX1 is not mined yet: usedNonces still reads 0 and the simulation would pass again.
+    minter.state.result = { txHash: TX2, status: "pending" };
+    for (let i = 0; i < 2; i++) {
+      clock += 5_000;
+      expect(await relayer.tick()).toEqual(report({ burned: 1, tried: 1, pending: 1 }));
+    }
+    expect(minter.calls.receiveMessage).toHaveLength(1);
+    expect(await row(s)).toMatchObject({ status: "burned", attempts: 0, lastError: `mint ${TX1} still pending; no other copy sent` });
+
+    minter.state.used = true;
+    minter.state.statuses.set(TX1, "success");
+    clock += 5_000;
+    expect(await relayer.tick()).toEqual(report({ burned: 1, tried: 1, minted: 1 }));
+    expect(await row(s)).toMatchObject({ status: "minted", mintTx: TX1 });
+    expect(minter.calls.receiveMessage).toHaveLength(1);
+  });
+
+  it("stretches the polling interval with each check on a mint in flight, without counting attempts", async () => {
+    const s = await seedBurned();
+    const { relayer, iris, minter } = setup({ fastAttempts: 1, minterState: { result: { txHash: TX1, status: "pending" } } });
+    iris.replies.set(s.burnTx, [complete()]);
+    // Check 1 (sent, no receipt): the next one is due after 5 s.
+    expect(await relayer.tick()).toMatchObject({ tried: 1, pending: 1 });
+    clock += 5_000;
+    // Check 2 (still pending): the next one is due after 10 s.
+    expect(await relayer.tick()).toMatchObject({ tried: 1, pending: 1 });
+    clock += 5_000;
+    expect(await relayer.tick()).toEqual(report({ burned: 1 }));
+    clock += 5_000;
+    expect(await relayer.tick()).toMatchObject({ tried: 1, pending: 1 });
+    expect(await row(s)).toMatchObject({ status: "burned", attempts: 0, lastError: `mint ${TX1} still pending; no other copy sent` });
+    expect(minter.calls.receiveMessage).toHaveLength(1);
+  });
+
+  it("sends another copy once the first one left the pool without landing", async () => {
+    const s = await seedBurned();
+    const { relayer, iris, minter } = setup({ minterState: { result: { txHash: TX1, status: "pending" } } });
+    iris.replies.set(s.burnTx, [complete()]);
+    await relayer.tick();
+    minter.state.statuses.set(TX1, "unknown");
+    minter.state.result = { txHash: TX2, status: "success" };
+    clock += 5_000;
+    expect(await relayer.tick()).toEqual(report({ burned: 1, tried: 1, minted: 1 }));
+    expect(await row(s)).toMatchObject({ status: "minted", mintTx: TX2 });
+    expect(minter.calls.receiveMessage).toHaveLength(2);
+  });
+
+  it("never records a copy that reverted as the mint when Iris has no hash yet", async () => {
+    const s = await seedBurned();
+    const { relayer, iris, minter } = setup({ minterState: { result: { txHash: TX1, status: "pending" } } });
+    iris.replies.set(s.burnTx, [complete()]);
+    await relayer.tick();
+
+    // Another mint lands first; TX1 then reverts with "Nonce already used". Iris has not indexed the mint.
+    minter.state.used = true;
+    minter.state.statuses.set(TX1, "reverted");
+    clock += 5_000;
+    expect(await relayer.tick()).toEqual(report({ burned: 1, tried: 1, pending: 1 }));
+    expect(await row(s)).toMatchObject({ status: "burned", mintTx: null, attempts: 0, lastError: WAITING_FOR_IRIS });
+
+    clock += 5_000;
+    iris.replies.set(s.burnTx, [complete({ destinationMintTxHash: IRIS_MINT_TX })]);
+    expect(await relayer.tick()).toEqual(report({ burned: 1, tried: 1, minted: 1 }));
+    expect(await row(s)).toMatchObject({ status: "minted", mintTx: IRIS_MINT_TX });
+    expect(minter.calls.receiveMessage).toHaveLength(1);
   });
 });
 

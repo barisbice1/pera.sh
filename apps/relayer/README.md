@@ -62,32 +62,43 @@ signal exits at once.
 Every `POLL_MS` the relayer reads up to 500 burned rows (oldest first, all users) and tries each one
 whose backoff has passed. For one row:
 
-1. Iris `GET /v2/messages/27?transactionHash=<burn hash>`.
-2. The attested message must be exactly the recorded burn: destination domain 6, the row's
+1. When the row already holds an attested message that matches the burn: `usedNonces(nonce)` first, so
+   an Iris outage cannot hide a mint that landed, then the status of the last `receiveMessage` this
+   process sent for the row: while it is pending, no other copy goes out.
+2. Iris `GET /v2/messages/27?transactionHash=<burn hash>`.
+3. The attested message must be exactly the recorded burn: destination domain 6, the row's
    `mint_recipient` and amount, and pera's fixed values for the rest (source domain 27, Stellar
    TokenMessengerMinter, Base Sepolia TokenMessengerV2, USDC, zero destination caller, finality 2000,
    no hook data). More than one message in the burn transaction is refused too.
-3. `usedNonces(nonce)` on MessageTransmitterV2: a used nonce is never sent again.
-4. `receiveMessage(message, attestation)` from the gas account.
+4. `usedNonces(nonce)` on MessageTransmitterV2: a used nonce is never sent again.
+5. `receiveMessage(message, attestation)` from the gas account.
 
 The checks and the mint are `@pera/cctp` (`relayBurn`, `createBaseMinter`). This app schedules them and
 writes the outcome:
 
 | Outcome | Row |
 | --- | --- |
-| Minted (by this relayer, or the nonce was already used and Iris reports the mint hash) | `minted` with `mint_tx`, plus `nonce`, `message`, `attestation` |
+| Minted (by this relayer, or the nonce was already used and the hash is known) | `minted` with `mint_tx`, plus `nonce`, `message`, `attestation` |
 | Iris has not attested yet | attempt counted, `last_error` says why; tried again after the backoff |
-| Mint sent, no receipt yet | attempt counted; the next try reads `usedNonces` first, so it never mints twice |
-| Nonce used but no mint hash known yet | attempt counted, never given up (the USDC has arrived); waits for Iris to report the hash |
-| Mint reverted, Iris or Base Sepolia unreachable | attempt counted; tried again after the backoff |
+| Mint sent, no receipt yet | noted, not counted as an attempt; the next try reads `usedNonces` and that transaction's status first, so it never mints twice and sends no copy while it is pending |
+| Nonce used but no mint hash known yet | noted, not counted, never given up (the USDC has arrived); waits for Iris to report the hash |
+| Mint reverted because the nonce was used meanwhile (`Nonce already used`) | as the row above: not a failure |
+| Mint reverted otherwise, Iris or Base Sepolia unreachable | attempt counted; tried again after the backoff |
 | Attested message is not the recorded burn | `failed` at once, nothing sent; what Iris attested is kept |
 | Not a burn to Base Sepolia | `failed` at once |
-| 60 attempts used up | `failed`, `last_error` says why |
+| 60 attempts used up | `failed`, `last_error` says why; see below for when it is not |
+
+`mint_tx` is a hash Iris reports or one whose receipt is a success, never a copy that reverted or is
+still pending. Before giving up, the relayer reads `usedNonces` (when the nonce is known) and the
+status of the last mint it sent: a used nonce makes the row minted or leaves it waiting for the hash,
+a pending mint keeps it waiting, and a read that fails leaves it for the next tick. A mint stuck in
+the node's pool therefore keeps the row burned until it lands or leaves the pool.
 
 Backoff: the first 12 attempts follow the poll interval (one minute at 5 s), then the wait doubles up
-to 10 minutes. With the defaults a transfer is given up after about 7 hours. A failed transfer is
-still recoverable: the burn is final on Stellar and, because the destination caller is zero, anyone can
-submit its attested message on Base Sepolia (`receiveMessage` on
+to 10 minutes. Checks on a mint in flight or on a mint hash not reported yet stretch the wait the same
+way without being attempts. With the defaults a transfer is given up after about 7 hours. A failed
+transfer is still recoverable: the burn is final on Stellar and, because the destination caller is
+zero, anyone can submit its attested message on Base Sepolia (`receiveMessage` on
 `0xE737e5cEBEEBa77EFE34D4aa090756590b1CE275`, with the message and attestation from Iris or from the row).
 
 The API's bridge job (`apps/api/src/jobs/bridge.ts`) picks up `minted` and `failed` rows, updates the
@@ -95,9 +106,16 @@ operation, records the mint in `chain_txs` and sends `bridge.minted` to the owne
 
 ## Restarts
 
-All state lives in the row (`status`, `attempts`, `updated_at`, Iris fields), so a restarted relayer
-continues where the last one stopped, with the same backoff. A mint sent just before a restart shows up
-as a used nonce and is recorded with the hash Iris reports.
+The outcome state lives in the row (`status`, `attempts`, `updated_at`, Iris fields), so a restarted
+relayer continues where the last one stopped, with the backoff of its attempts. A mint sent just before
+a restart shows up as a used nonce and is recorded with the hash Iris reports.
+
+Two things live in memory only: the `receiveMessage` hashes sent per row and the count of progress
+checks. After a restart a row with a mint in flight is checked at once. If that mint is still pending,
+the new process does not know it and may send a second copy; the contract accepts only one, the copy
+reverts, and it is never recorded as the mint. For the same reason the pending check before giving up
+does not cover a mint sent by the previous process: such a row is kept only while its nonce reads as
+used (or cannot be read).
 
 ## Gas
 
@@ -107,6 +125,7 @@ line; alert on it in the log pipeline.
 
 ## Tests
 
-Offline: `pnpm vitest run apps/relayer`. A fake Iris and a fake minter drive the loop over PGlite
-(`src/relayer.test.ts`); `src/app.test.ts` wires the real minter and Iris client to a fake Base Sepolia
+Offline: `pnpm vitest run apps/relayer`. A fake Iris and a fake minter (usedNonces, receiveMessage,
+transaction status) drive the loop over PGlite (`src/relayer.test.ts`); `src/app.test.ts` wires the
+real minter and Iris client to a fake Base Sepolia
 JSON-RPC and a fake Iris fetch, with the recorded testnet attestation of burn `af92872d…`.

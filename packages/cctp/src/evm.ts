@@ -11,6 +11,8 @@ import {
   createPublicClient,
   createWalletClient,
   http,
+  TransactionNotFoundError,
+  TransactionReceiptNotFoundError,
   WaitForTransactionReceiptTimeoutError,
   type Hex,
   type LocalAccount,
@@ -64,9 +66,15 @@ export interface BaseMinterOptions {
 
 export interface MintResult {
   txHash: Hex;
-  /** "pending": sent, but no receipt within receiptTimeoutMs; check usedNonces later. */
+  /** "pending": sent, but no receipt within receiptTimeoutMs; check usedNonces and transactionStatus later. */
   status: "success" | "reverted" | "pending";
 }
+
+/**
+ * Where a sent transaction stands: mined ("success" or "reverted"), "pending" (the node holds it
+ * without a receipt), or "unknown" (neither a receipt nor the transaction: dropped from the pool).
+ */
+export type MintTxStatus = "success" | "reverted" | "pending" | "unknown";
 
 export interface BaseMinter {
   /** Lower-case address of the gas account. */
@@ -74,6 +82,8 @@ export interface BaseMinter {
   isNonceUsed(nonce: Hex): Promise<boolean>;
   /** Simulates, then sends MessageTransmitterV2.receiveMessage; throws cctp_nonce_used if already minted. */
   receiveMessage(message: Hex, attestation: Hex): Promise<MintResult>;
+  /** Receipt, else the transaction; throws base_rpc_error when the node cannot be read. */
+  transactionStatus(txHash: Hex): Promise<MintTxStatus>;
   /** Wei. */
   gasBalance(): Promise<bigint>;
 }
@@ -166,11 +176,27 @@ export function createBaseMinter(opts: BaseMinterOptions): BaseMinter {
           if (receipt.status === "reverted") log.warn({ txHash, nonce }, "receiveMessage reverted");
           return { txHash, status: receipt.status };
         } catch (err) {
-          // The transaction is out; whoever retries reads usedNonces before sending again.
+          // The transaction is out; whoever retries reads usedNonces and its status before sending again.
           if (!(err instanceof WaitForTransactionReceiptTimeoutError)) log.warn({ txHash, nonce, err: short(err) }, "receipt lookup failed");
           return { txHash, status: "pending" };
         }
       });
+    },
+
+    async transactionStatus(txHash) {
+      try {
+        return (await publicClient.getTransactionReceipt({ hash: txHash })).status;
+      } catch (err) {
+        if (!(err instanceof TransactionReceiptNotFoundError)) throw rpcError("receipt read", err);
+      }
+      try {
+        // Found: still in the pool (or mined since the receipt read; the next read sees the receipt).
+        await publicClient.getTransaction({ hash: txHash });
+        return "pending";
+      } catch (err) {
+        if (err instanceof TransactionNotFoundError) return "unknown";
+        throw rpcError("transaction read", err);
+      }
     },
 
     async gasBalance() {
