@@ -199,10 +199,11 @@ const invalidRequest = (error: z.ZodError): CallToolResult =>
   invalidRequestMessage(error.issues.map((i) => (i.path.length ? `${i.path.join(".")}: ${i.message}` : i.message)).join("; "));
 
 /**
- * The first key or string in tool arguments that carries a C0 control character, as "<path>: <why>";
- * null when there is none. Strings may hold tab, LF and CR (reasons and messages are text); keys none.
- * NUL would fail the operations row's write in Postgres, and the others have no place on an approval
- * card, so such arguments are refused before the pipeline records anything. Breadth-first over a flat
+ * The first key or string in tool arguments that carries a control character (C0, DEL or C1), as
+ * "<path>: <why>"; null when there is none. Strings may hold tab, LF and CR (reasons and messages are
+ * text); keys none. NUL would fail the operations row's write in Postgres, and the others (C1's escape
+ * introducers and line break among them) have no place on an approval card or in a log, so such
+ * arguments are refused before the pipeline records anything. Breadth-first over a flat
  * list with parent links: deep nesting exhausts neither the stack nor memory, and only the reported
  * path is ever spelled out.
  */

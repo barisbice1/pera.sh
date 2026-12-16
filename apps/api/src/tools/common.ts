@@ -1,9 +1,12 @@
 import { z } from "zod";
 
-/** C0 control characters except tab, LF and CR: refused in text (reasons, messages). */
-export const TEXT_CONTROL_CHARS = /[\u0000-\u0008\u000b\u000c\u000e-\u001f]/;
-/** Every C0 control character: refused in ids and field names. */
-export const CONTROL_CHARS = /[\u0000-\u001f]/;
+/**
+ * Control characters (C0, DEL and C1: all of \p{Cc}) except tab, LF and CR: refused in text (reasons,
+ * messages). C1 holds escape introducers (CSI) and a line break (NEL) for terminals and logs.
+ */
+export const TEXT_CONTROL_CHARS = /[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f-\u009f]/;
+/** Every control character (C0, DEL and C1): refused in ids and field names. */
+export const CONTROL_CHARS = /[\u0000-\u001f\u007f-\u009f]/;
 
 /**
  * reason (shown on the card, plan 5.3 step 1) and the optional idempotency key every tool takes. Neither

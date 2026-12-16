@@ -17,8 +17,17 @@ describe("inputBase", () => {
     expect(base.parse({ reason: " line one\n\tline two\r\n " })).toEqual({ reason: "line one\n\tline two" });
   });
 
-  it("refuses every C0 control character in client_request_id", () => {
-    for (const id of ["req\u0000", "a\tb", "a\nb", "a\rb", "\u001f"]) {
+  it("refuses DEL and the C1 control characters in reason too", () => {
+    // DEL, NEL (a line break to terminals, not trimmed as whitespace), CSI, and both ends of C1.
+    for (const reason of ["del \u007f", "a\u0085b", "line\u0085", "csi \u009b31mred", "\u0080x", "x\u009f"]) {
+      expect(issuesOf({ reason }), JSON.stringify(reason)).toEqual(["reason: no control characters other than tab and line breaks"]);
+    }
+    // Next to C1, letters such as "é" (U+00E9) and the no-break space (U+00A0) are text.
+    expect(base.parse({ reason: "café bill" })).toEqual({ reason: "café bill" });
+  });
+
+  it("refuses every control character in client_request_id: C0, DEL and C1", () => {
+    for (const id of ["req\u0000", "a\tb", "a\nb", "a\rb", "\u001f", "req\u007f", "a\u0085b", "a\u009bb"]) {
       expect(issuesOf({ reason: "r", client_request_id: id }), JSON.stringify(id)).toEqual(["client_request_id: no control characters"]);
     }
     // Surrounding whitespace is trimmed first, as before.

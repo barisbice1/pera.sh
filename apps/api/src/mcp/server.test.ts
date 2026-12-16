@@ -385,6 +385,26 @@ describe("control characters in tool arguments", () => {
     expect(result.structuredContent).toEqual(denied);
     expect(runTool).toHaveBeenCalledWith(CALLER, "sign", args);
   });
+
+  it("refuses DEL and the C1 control characters the same way, in strings and field names", async () => {
+    const runTool = vi.fn(async () => denied);
+    const app = await buildApp({ operations: { runTool } });
+    const write = (extra: Record<string, unknown>) => ({ reason: "r", contract_id: TEST_DEMO_CONTRACT_ID, function: "ping", ...extra });
+    const cases: [Tool, Record<string, unknown>, string][] = [
+      ["write", write({ reason: "pay the bill \u007f" }), "reason: no control characters other than tab and line breaks"],
+      ["write", write({ reason: "pay the bill\u0085now" }), "reason: no control characters other than tab and line breaks"],
+      ["write", write({ reason: "pay the bill\u009b31mnow" }), "reason: no control characters other than tab and line breaks"],
+      ["write", write({ client_request_id: "req\u007f" }), "client_request_id: no control characters other than tab and line breaks"],
+      ["write", write({ args: { "no\u009bte": "x" } }), "args: no control characters in field names"],
+      ["sign", { reason: "r", kind: "message", message: "next line\u0085" }, "message: no control characters other than tab and line breaks"],
+    ];
+    for (const [tool, args, message] of cases) {
+      const { result } = await callTool(app, tool, args);
+      expect(result.isError, message).toBe(true);
+      expect(textJson(result)).toEqual({ error: { code: "invalid_request", message } });
+    }
+    expect(runTool).not.toHaveBeenCalled();
+  });
 });
 
 describe("control characters, through the real pipeline", () => {
@@ -476,6 +496,8 @@ describe("approval_status", () => {
       [{ approval_id: "\u0000" }, /^approval_id: no control characters$/],
       [{ approval_id: "apr\t1" }, /^approval_id: no control characters$/],
       [{ operation_id: "op\u001f1" }, /^operation_id: no control characters$/],
+      [{ operation_id: "op\u007f1" }, /^operation_id: no control characters$/],
+      [{ approval_id: "apr\u00851" }, /^approval_id: no control characters$/],
     ];
     for (const [args, message] of cases) {
       const { result, response } = await callTool(app, "approval_status", args);
