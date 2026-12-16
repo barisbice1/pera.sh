@@ -152,6 +152,9 @@ const STATUS: Record<string, number> = {
   pay_timeout: 504,
 };
 
+/** The STATUS table, read-only, for the OpenAPI generator (statusFor's other rules are not in it). */
+export const ERROR_STATUS: Readonly<Record<string, number>> = Object.freeze({ ...STATUS });
+
 export function statusFor(code: string): number {
   const known = STATUS[code];
   if (known !== undefined) return known;
