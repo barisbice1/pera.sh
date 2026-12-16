@@ -77,6 +77,7 @@ import {
   watchOperation,
   type ToolDef,
 } from "./pipeline";
+import { pipelineDeny } from "./pipeline-deny";
 import { checkSigningRequest } from "./signing-request";
 import type { ApprovalView, ApprovalsService, EventsService, OperationState, PrepareResult } from "./types";
 
@@ -572,10 +573,12 @@ export function createApprovalsService(ctx: AppContext, deps: { events: EventsSe
     let intent: JsonValue;
     let facts: RequestFacts;
     let built: BuiltStep;
+    let loaded: { op: Operation; state: OperationState } | null = null;
     try {
       op = await requireOperation(a);
       def = toolFor(op.tool);
       state = readState(op);
+      loaded = { op, state };
       tctx = await toolContextFor(ctx, op, abort.signal);
       const known = { op, def, state, tctx };
       ({ intent, facts, built } = await buildSignable(step, async () => {
@@ -589,6 +592,10 @@ export function createApprovalsService(ctx: AppContext, deps: { events: EventsSe
         return { intent: stored, facts: a.card.facts, built: await known.def.build(stored, step, known.state.outcomes.slice(0, step), known.tctx) };
       }));
     } catch (e) {
+      // The pay guard refused the URL, or the swap route built a transaction pera refuses to sign: a
+      // deny like the policy's below (plan 5.4, 5.5 preparing → denied), never a card to approve again.
+      const refused = pipelineDeny(e);
+      if (refused && loaded) return closeDenied(a, loaded.op, loaded.state, refused, a.card);
       await backToPending(a, ["preparing"]);
       throw e;
     }

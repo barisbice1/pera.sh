@@ -417,10 +417,15 @@ describe("sign transaction", () => {
     expect(facts(Buffer.from(envelope, "base64").subarray(0, 40).toString("base64"))).toThrow(expect.objectContaining({ code: "invalid_xdr" }));
     expect(facts(addressEntry(owner.wallet.address, 0, call(DEMO, "ping", [])).toXDR("base64"))).toThrow(expect.objectContaining({ code: "invalid_xdr" }));
 
-    // Signed by the owner for mainnet: pera would only ever sign the testnet hash.
+    // Signed by the owner for mainnet: the facts name that network (the policy denies it) and the
+    // envelope is never resolved or built, as pera would only ever sign the testnet hash.
     const mainnet = TransactionBuilder.fromXDR(envelope, Networks.PUBLIC) as Transaction;
     mainnet.addSignature(owner.wallet.address, Buffer.from(owner.sign(hex(mainnet.hash())), "hex").toString("base64"));
-    expect(facts(mainnet.toXDR())).toThrow(expect.objectContaining({ code: "invalid_xdr", message: expect.stringMatching(/another network/) }));
+    expect(effectsOf(facts(mainnet.toXDR())())).toMatchObject({ network: "stellar:pubnet", source: owner.wallet.address });
+    await expect(signTool.resolve(parse({ kind: "transaction", xdr: mainnet.toXDR() }), tctx)).rejects.toMatchObject({ code: "invalid_xdr", message: expect.stringMatching(/another network/) });
+    const futurenet = TransactionBuilder.fromXDR(envelope, Networks.FUTURENET) as Transaction;
+    futurenet.addSignature(owner.wallet.address, Buffer.from(owner.sign(hex(futurenet.hash())), "hex").toString("base64"));
+    expect(effectsOf(facts(futurenet.toXDR())())).toMatchObject({ network: "stellar:futurenet" });
 
     // The owner's signature copied onto another amount with the same source and sequence.
     const signed = parseTxEnvelope(attachSignature(envelope, owner.wallet.address, owner.sign(hex(tx.hash())))) as Transaction;
@@ -513,23 +518,31 @@ describe("sign transaction: fee bumps", () => {
     }
   });
 
-  it("refuses a fee bump around an inner transaction the owner signed for another network", () => {
+  it("a fee bump around an inner transaction the owner signed for another network names that network", async () => {
     const inner = sourceTx([pay(funded())]);
     const mainnet = TransactionBuilder.fromXDR(inner.toXDR(), Networks.PUBLIC) as Transaction;
     mainnet.addSignature(owner.wallet.address, Buffer.from(owner.sign(hex(mainnet.hash())), "hex").toString("base64"));
     const signedElsewhere = TransactionBuilder.fromXDR(mainnet.toXDR(), Networks.TESTNET) as Transaction;
     const fb = TransactionBuilder.buildFeeBumpTransaction(owner.wallet.address, "200", signedElsewhere, Networks.TESTNET);
-    expect(() => signTool.requestFacts(parse({ kind: "transaction", xdr: fb.toXDR() }), tctx)).toThrow(
-      expect.objectContaining({ code: "invalid_xdr", message: expect.stringMatching(/^The inner transaction carries a signature/) }),
-    );
+    expect(effectsOf(signTool.requestFacts(parse({ kind: "transaction", xdr: fb.toXDR() }), tctx))).toMatchObject({ network: "stellar:pubnet" });
+    await expect(signTool.resolve(parse({ kind: "transaction", xdr: fb.toXDR() }), tctx)).rejects.toMatchObject({
+      code: "invalid_xdr",
+      message: expect.stringMatching(/^The inner transaction carries a signature/),
+    });
   });
 
-  it("refuses a fee bump whose fee source signature is not over its testnet hash", async () => {
+  it("a fee bump whose fee source signed another network's hash names that network; a changed one is invalid", async () => {
     const sponsor = await tc.createOwner();
     const fb = TransactionBuilder.buildFeeBumpTransaction(sponsor.wallet.address, "200", sourceTx([pay(funded())]), Networks.TESTNET);
     const mainnet = TransactionBuilder.fromXDR(fb.toXDR(), Networks.PUBLIC) as FeeBumpTransaction;
     mainnet.addSignature(sponsor.wallet.address, Buffer.from(sponsor.sign(hex(mainnet.hash())), "hex").toString("base64"));
-    expect(() => signTool.requestFacts(parse({ kind: "transaction", xdr: mainnet.toXDR() }), tctx)).toThrow(
+    expect(effectsOf(signTool.requestFacts(parse({ kind: "transaction", xdr: mainnet.toXDR() }), tctx))).toMatchObject({ network: "stellar:pubnet" });
+    await expect(signTool.resolve(parse({ kind: "transaction", xdr: mainnet.toXDR() }), tctx)).rejects.toMatchObject({ code: "invalid_xdr", message: expect.stringMatching(/fee bump/) });
+
+    // The fee source's signature over a different fee bump verifies on no network.
+    const other = TransactionBuilder.buildFeeBumpTransaction(sponsor.wallet.address, "300", sourceTx([pay(funded())]), Networks.TESTNET);
+    other.addDecoratedSignature(mainnet.signatures[0]!);
+    expect(() => signTool.requestFacts(parse({ kind: "transaction", xdr: other.toXDR() }), tctx)).toThrow(
       expect.objectContaining({ code: "invalid_xdr", message: expect.stringMatching(/fee bump/) }),
     );
   });
@@ -720,6 +733,10 @@ describe("sign and the policy", () => {
     const strangerFeeBump = TransactionBuilder.buildFeeBumpTransaction(owner.wallet.address, "200", sourceTx([pay(dest)], { source: stranger }), Networks.TESTNET);
     expect(request({ kind: "transaction", xdr: strangerFeeBump.toXDR() })).toMatchObject({ verdict: "deny", rule: "source_not_owner" });
     expect(request({ kind: "auth_entry", xdr: addressEntry(stranger, 0, call(DEMO, "ping", [])).toXDR("base64") })).toMatchObject({ verdict: "deny", rule: "source_not_owner" });
+    // Signed by the owner over the public network's hash: only the signature names the network.
+    const mainnet = TransactionBuilder.fromXDR(sourceTx([pay(dest)]).toXDR(), Networks.PUBLIC) as Transaction;
+    mainnet.addSignature(owner.wallet.address, Buffer.from(owner.sign(hex(mainnet.hash())), "hex").toString("base64"));
+    expect(request({ kind: "transaction", xdr: mainnet.toXDR() })).toMatchObject({ verdict: "deny", rule: "network_not_testnet", reason: expect.stringMatching(/stellar:pubnet/) });
     // 11 XLM leave the wallet; the default policy allows 10 per call.
     expect(request({ kind: "transaction", xdr: sourceTx([pay(dest, "11")]).toXDR() })).toMatchObject({ verdict: "deny", rule: "cap.per_call" });
     expect(request({ kind: "transaction", xdr: sourceTx([pay(dest)]).toXDR() })).toEqual({ verdict: "continue" });

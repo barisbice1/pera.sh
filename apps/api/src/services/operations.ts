@@ -32,6 +32,7 @@ import {
   unknownResult,
   type ToolDef,
 } from "./pipeline";
+import { pipelineDeny } from "./pipeline-deny";
 import type { ApprovalsService, EventsService, GrantsService, OperationState, OperationsService, SigningService } from "./types";
 
 /**
@@ -294,14 +295,33 @@ export function createOperationsService(
     if (early) return deny(call, early);
 
     // 4. Read-only lookups, then the same check on what they found.
-    const { intent, facts } = await call.def.resolve(input, call.tctx);
+    let lookup: { intent: JsonValue; facts: RequestFacts };
+    try {
+      lookup = await call.def.resolve(input, call.tctx);
+    } catch (e) {
+      // The stage-0 deny of plan 5.4, in both modes, never a failure. The pay guard refused the URL:
+      // plain http, credentials or a private address before anything was sent; a redirect after the
+      // host answered, never followed. Or a swap route built a transaction pera refuses to sign.
+      const refused = pipelineDeny(e);
+      if (refused) return deny(call, refused);
+      throw e;
+    }
+    const { intent, facts } = lookup;
     call.state.intent = intent;
     await saveState(ctx, call.op, call.state);
     const resolved = await requestCheck(call, facts);
     if (resolved) return deny(call, resolved);
 
     // 5. Step 0 against fresh chain state; pera.grant when a grant is active.
-    const built = await call.def.build(intent, 0, [], call.tctx);
+    let built: BuiltStep;
+    try {
+      built = await call.def.build(intent, 0, [], call.tctx);
+    } catch (e) {
+      // A swap may be quoted and built again here (stale XDR) and its trustline checked: the same deny.
+      const refused = pipelineDeny(e);
+      if (refused) return deny(call, refused);
+      throw e;
+    }
     const { chain, grant } = await chainFor(call.owner, await loadGrant(ctx, call.owner.userId));
 
     // 6. The effects decide.

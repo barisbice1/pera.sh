@@ -26,10 +26,11 @@ export const RULES = {
   "cap.per_call": { verdict: "deny", stage: 3, text: "The call exceeds the owner's per-call cap." },
   "cap.daily": { verdict: "deny", stage: 3, text: "The call would exceed the owner's daily cap." },
 
-  // 0. Pipeline denials (operations service, signing stage, guarded fetch).
+  // 0. Pipeline denials (operations service, signing stage, guarded fetch, swap route checks).
   too_many_pending: { verdict: "deny", stage: 0, text: "Too many approvals are already waiting for the owner." },
   signer_removed: { verdict: "deny", stage: 0, text: "The owner removed pera's signer; auto mode has ended." },
   pay_url_blocked: { verdict: "deny", stage: 0, text: "The URL is not a public https endpoint (private address, plain http or a redirect)." },
+  swap_xdr_rejected: { verdict: "deny", stage: 0, text: "The transaction the swap route built fails pera's own checks (contract, source, operations, authorization or quoted amounts)." },
 
   // 4. Why allow was not reached → ask.
   no_grant: { verdict: "ask", stage: 4, text: "No auto grant is active: the owner decides." },

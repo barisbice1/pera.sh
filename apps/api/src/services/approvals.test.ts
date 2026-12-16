@@ -3,11 +3,11 @@ import { STELLAR_NETWORK, USDC, XLM_SAC, type Tool } from "@pera/core";
 import { stellarTxUrl } from "@pera/core/explorer";
 import { createOperation, getApproval, getOperation, insertPolicy, listApprovals, listChainTxs, listSpendByOperation, recordChainTx, transitionApproval, updateOperation, type Db } from "@pera/db";
 import { TEST_DB_TIMEOUT_MS } from "@pera/db/testing";
-import type { JsonValue, RequestFacts } from "@pera/policy";
+import { RULES, type JsonValue, type RequestFacts } from "@pera/policy";
 import { applyAuthEntrySignature, assemble, authEntryPayload, txHashHex, txPreconditions } from "@pera/stellar";
 import { call } from "@pera/stellar/testing";
 import { computeDestMin } from "@pera/swap";
-import { PAIR, addressVal, classicTx, contractCall, i128Val, invocation, quoteRouterBody, swapArgs, type FakeReply } from "@pera/swap/testing";
+import { PAIR, STRANGER, addressVal, classicTx, contractCall, i128Val, invocation, quoteRouterBody, swapArgs, swapTx, type FakeReply } from "@pera/swap/testing";
 import { Account, Address, Asset, Keypair, Networks, Operation, TransactionBuilder, scValToNative, xdr, type Transaction } from "@stellar/stellar-sdk";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { z } from "zod";
@@ -15,6 +15,7 @@ import type { AppContext, StellarGateway } from "../context";
 import {
   TESTNET_USDC,
   TEST_DEMO_CONTRACT_ID,
+  TEST_PUBLIC_IP,
   TEST_SOROSWAP_ROUTER,
   buildSimulation,
   buildTestContext,
@@ -27,6 +28,7 @@ import {
   type TestOwner,
 } from "../testing";
 import { decimalAmount, inputBase } from "../tools/common";
+import { payTool } from "../tools/pay";
 import { signTool } from "../tools/sign";
 import { decodeTx, ownerSorobanCall, signAndSubmit, txStep } from "../tools/steps";
 import { swapTool } from "../tools/swap";
@@ -573,6 +575,123 @@ describe("ask: prepare compares the fresh build with the card", () => {
     expect(await approvalOf(owner.userId, r.approval_id)).toMatchObject({ status: "pending" });
     fail = false;
     expect((await h.approvals.prepare(owner.userId, r.approval_id)).approval.status).toBe("awaiting_signature");
+  });
+
+  it("denies the card when the pay URL's host now resolves to a private address (pay_url_blocked): nothing is sent or reserved", async () => {
+    let address = TEST_PUBLIC_IP;
+    const sent: string[] = [];
+    const payTo = Keypair.random().publicKey();
+    tc.chain.fund(payTo);
+    const offer = { scheme: "exact", network: "stellar:testnet", asset: USDC.sac, amount: "100000", payTo, maxTimeoutSeconds: 60, extra: { areFeesSponsored: true } };
+    const paymentRequired = (url: URL) => Buffer.from(JSON.stringify({ x402Version: 2, resource: { url: url.href }, accepts: [offer] })).toString("base64");
+    const payFetch = tc.usePayFetch({
+      lookup: async () => [{ address, family: 4 }],
+      transport: async (url) => {
+        sent.push(url.href);
+        return new Response(JSON.stringify({ error: "payment required" }), { status: 402, headers: { "content-type": "application/json", "PAYMENT-REQUIRED": paymentRequired(url) } });
+      },
+    });
+    try {
+      const h = harness({ pay: payTool });
+      const owner = await tc.createOwner({ usdc: "1000000000" });
+      const { caller } = await tc.createAgent(owner.userId);
+      const r = await openCard(h, caller, { reason: "weather for the trip", url: "https://demo.pera.test/weather" }, "pay");
+      expect(sent).toEqual(["https://demo.pera.test/weather"]);
+
+      // Before the owner approves, the host's name moves to a private address: prepare reads the 402 again.
+      address = "10.1.2.3";
+      const denied = await h.approvals.prepare(owner.userId, r.approval_id);
+      expect(sent).toHaveLength(1);
+      expect(denied).toMatchObject({ refreshed: true, approval: { status: "denied", signingRequests: [], result: { status: "denied", rule: "pay_url_blocked" } } });
+      const result = (await operationOf(owner.userId, r.operation_id)).result as { reason: string };
+      expect(result.reason.startsWith(`${RULES.pay_url_blocked.text} `)).toBe(true);
+      expect(await operationOf(owner.userId, r.operation_id)).toMatchObject({ status: "denied", verdict: "deny", rule: "pay_url_blocked" });
+      expect(await approvalOf(owner.userId, r.approval_id)).toMatchObject({ status: "denied", signing: null });
+      expect(h.events.ofType("approval.resolved", owner.userId).map((e) => e.payload)).toEqual([{ approvalId: r.approval_id, operationId: r.operation_id, tool: "pay", status: "denied" }]);
+      expect(await spendOf(owner.userId, r.operation_id)).toEqual([]);
+      // Closed: the owner cannot approve it again.
+      await expect(h.approvals.prepare(owner.userId, r.approval_id)).rejects.toMatchObject({ code: "approval_state" });
+    } finally {
+      await payFetch.close();
+      tc.usePayFetch();
+    }
+  });
+
+  it("fails the call (not a deny) when the guard refuses the 402 read the payment itself makes at prepare: nothing is signed", async () => {
+    const sent: string[] = [];
+    const payTo = Keypair.random().publicKey();
+    tc.chain.fund(payTo);
+    const offer = { scheme: "exact", network: "stellar:testnet", asset: USDC.sac, amount: "100000", payTo, maxTimeoutSeconds: 300, extra: { areFeesSponsored: true } };
+    const paymentRequired = (url: URL) => Buffer.from(JSON.stringify({ x402Version: 2, resource: { url: url.href }, accepts: [offer] })).toString("base64");
+    const payFetch = tc.usePayFetch({
+      lookup: async () => [{ address: TEST_PUBLIC_IP, family: 4 }],
+      transport: async (url) => {
+        sent.push(url.href);
+        // The card's read and prepare's read get the 402; the payment's own read, right after them, a redirect.
+        if (sent.length >= 3) return new Response(null, { status: 302, headers: { location: "http://10.0.0.8/" } });
+        return new Response(JSON.stringify({ error: "payment required" }), { status: 402, headers: { "content-type": "application/json", "PAYMENT-REQUIRED": paymentRequired(url) } });
+      },
+    });
+    try {
+      const h = harness({ pay: payTool });
+      const owner = await tc.createOwner({ usdc: "1000000000" });
+      const { caller } = await tc.createAgent(owner.userId);
+      const r = await openCard(h, caller, { reason: "weather for the trip", url: "https://demo.pera.test/weather" }, "pay");
+      const rawSigns = tc.privy.rawSignCount;
+      const failed = await h.approvals.prepare(owner.userId, r.approval_id);
+      expect(sent).toHaveLength(3);
+      expect(failed.approval).toMatchObject({ status: "failed", signingRequests: [], result: { status: "failed", error: { code: "pay_url_blocked" }, tx_hashes: [] } });
+      expect(await operationOf(owner.userId, r.operation_id)).toMatchObject({ status: "failed", verdict: "ask" });
+      // Reserved at prepare, released when nothing was sent.
+      expect(await spendOf(owner.userId, r.operation_id)).toEqual([{ asset: USDC.sac, amount: "100000", state: "released" }]);
+      expect(tc.privy.rawSignCount).toBe(rawSigns);
+    } finally {
+      await payFetch.close();
+      tc.usePayFetch();
+    }
+  });
+
+  it("denies the card when the swap built again at prepare pays a stranger (swap_recipient_not_owner): nothing is signed", async () => {
+    let recipient: string | null = null;
+    // /quote/build: the router swap of the quote sent back, as the owner's next transaction.
+    const calls = tc.useSoroswap({
+      build: (body) => {
+        const b = body as { quote: { assetIn: string; assetOut: string; amountIn: string; otherAmountThreshold: string }; from: string };
+        const envelope = swapTx({
+          kind: "router",
+          owner: b.from,
+          contract: TEST_SOROSWAP_ROUTER,
+          recipient: recipient ?? b.from,
+          tokenIn: b.quote.assetIn,
+          tokenOut: b.quote.assetOut,
+          amountIn: BigInt(b.quote.amountIn),
+          minOut: BigInt(b.quote.otherAmountThreshold),
+          sequence: tc.chain.sequenceOf(b.from)!.toString(),
+        });
+        return { status: 201, body: { xdr: envelope } };
+      },
+    })!;
+    try {
+      const h = harness({ swap: swapTool });
+      const { owner, caller } = await newOwner();
+      // The fake's default quote: Soroswap's test USDC for 1 XLM (the recorded router quote).
+      const assetOut = quoteRouterBody()["assetOut"] as string;
+      const r = await openCard(h, caller, { reason: "rebalance", asset_in: "XLM", asset_out: assetOut, amount: "1" }, "swap");
+      expect(calls.map((c) => c.path)).toEqual(["/quote", "/quote/build"]);
+
+      recipient = STRANGER;
+      const denied = await h.approvals.prepare(owner.userId, r.approval_id);
+      expect(calls.map((c) => c.path)).toEqual(["/quote", "/quote/build", "/quote", "/quote/build"]);
+      expect(denied).toMatchObject({ refreshed: true, approval: { status: "denied", signingRequests: [], result: { status: "denied", rule: "swap_recipient_not_owner" } } });
+      const result = (await operationOf(owner.userId, r.operation_id)).result as { reason: string };
+      expect(result.reason.startsWith(`${RULES.swap_recipient_not_owner.text} pera refused the swap transaction: `)).toBe(true);
+      expect(result.reason).toContain(STRANGER);
+      expect(await operationOf(owner.userId, r.operation_id)).toMatchObject({ status: "denied", verdict: "deny", rule: "swap_recipient_not_owner" });
+      expect(h.events.ofType("approval.resolved", owner.userId).map((e) => e.payload["status"])).toEqual(["denied"]);
+      expect(await spendOf(owner.userId, r.operation_id)).toEqual([]);
+    } finally {
+      tc.useSoroswap({});
+    }
   });
 
   it("refuses to reopen a card whose call is already decided, without building anything", async () => {
@@ -1395,11 +1514,11 @@ describe("ask: a step built after the previous one landed", () => {
     };
   }
 
-  /** POST /quote/build: the router swap for `from` (source-account auth, simulated and assembled), as Soroswap returns it. */
-  function buildReply(body: unknown): FakeReply {
+  /** POST /quote/build: the router swap for `from` (source-account auth, simulated and assembled), as Soroswap returns it; to `from` unless `recipient` says otherwise. */
+  function buildReply(body: unknown, recipient?: string): FakeReply {
     const b = body as { quote: { assetIn: string; assetOut: string; amountIn: string; otherAmountThreshold: string }; from: string };
     const amountIn = BigInt(b.quote.amountIn);
-    const args = swapArgs({ kind: "router", owner: b.from, recipient: b.from, tokenIn: b.quote.assetIn, tokenOut: b.quote.assetOut, amountIn, minOut: BigInt(b.quote.otherAmountThreshold) });
+    const args = swapArgs({ kind: "router", owner: b.from, recipient: recipient ?? b.from, tokenIn: b.quote.assetIn, tokenOut: b.quote.assetOut, amountIn, minOut: BigInt(b.quote.otherAmountThreshold) });
     const call = contractCall(TEST_SOROSWAP_ROUTER, ROUTER_FN, args);
     const pull = invocation(contractCall(b.quote.assetIn, "transfer", [addressVal(b.from), addressVal(PAIR), i128Val(amountIn)]));
     const auth = new xdr.SorobanAuthorizationEntry({ credentials: xdr.SorobanCredentials.sorobanCredentialsSourceAccount(), rootInvocation: invocation(call, [pull]) });
@@ -1507,6 +1626,38 @@ describe("ask: a step built after the previous one landed", () => {
       const done = await h.approvals.submitSignatures(owner.userId, r.approval_id, [owner.sign(after.signingRequests[0]!.hashHex)]);
       expect(done).toMatchObject({ status: "succeeded", result: { status: "succeeded" } });
       expect(tc.chain.trustlineOf(address, "USDC")!.balance).toBeGreaterThan(approvedFloor);
+    } finally {
+      stopPool();
+      tc.useSoroswap({});
+    }
+  });
+
+  it("a trustline, then a swap built to pay a stranger: preparing that step fails the call with swap_recipient_not_owner, the trustline stays", async () => {
+    const out = (amountIn: bigint): bigint => (amountIn * 23_752_475n) / ONE_XLM;
+    const { owner, caller } = await newOwner();
+    const address = owner.wallet.address;
+    tc.chain.setTokenBalance(USDC.sac, PAIR, 10n ** 15n);
+    tc.useSoroswap({ quote: (body) => quoteReply(body, out), build: (body) => (tc.chain.trustlineOf(address, "USDC") ? buildReply(body, STRANGER) : trustlineRequired(address)) });
+    const stopPool = routerPool(out);
+    try {
+      const h = harness({ swap: swapTool });
+      const r = await openCard(h, caller, { reason: "rebalance", asset_in: "XLM", asset_out: "USDC", amount: "1" }, "swap");
+      const prepared = await h.approvals.prepare(owner.userId, r.approval_id);
+      expect(prepared.approval).toMatchObject({ status: "awaiting_signature", step: 0, card: { steps: ["trustline", "swap"] } });
+      // The trustline lands; the swap built right after it is refused, so the card waits at that step.
+      const after = await h.approvals.submitSignatures(owner.userId, r.approval_id, [owner.sign(prepared.approval.signingRequests[0]!.hashHex)]);
+      expect(after).toMatchObject({ status: "pending", step: 1, next: false, signingRequests: [] });
+      expect(tc.chain.trustlineOf(address, "USDC")).toMatchObject({ balance: 0n });
+
+      const failed = await h.approvals.prepare(owner.userId, r.approval_id);
+      expect(failed.approval).toMatchObject({ status: "failed", signingRequests: [], result: { status: "failed", error: { code: "step_not_allowed" } } });
+      const op = await operationOf(owner.userId, r.operation_id);
+      expect(op).toMatchObject({ status: "failed", rule: "swap_recipient_not_owner" });
+      const result = op.result as { error: { message: string }; tx_hashes: string[] };
+      expect(result.error.message.startsWith(`Step 2 is no longer allowed: ${RULES.swap_recipient_not_owner.text} `)).toBe(true);
+      expect(result.tx_hashes).toHaveLength(1);
+      expect(h.events.ofType("approval.resolved", owner.userId).map((e) => e.payload["status"])).toEqual(["failed"]);
+      expect((await spendOf(owner.userId, r.operation_id)).filter((e) => e.state === "reserved")).toEqual([]);
     } finally {
       stopPool();
       tc.useSoroswap({});

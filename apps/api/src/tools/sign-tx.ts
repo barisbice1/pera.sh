@@ -1,14 +1,15 @@
 /**
  * Transaction envelopes the assistant brings to the sign tool. A bare envelope names no network, so
- * pera only ever signs its testnet hash; a signature already in it shows where it was made, and one
- * by a known account that does not verify on testnet means another network or a changed envelope.
+ * pera only ever signs its testnet hash; a signature already in it shows where it was made. One by a
+ * known account that verifies over the public network's (or futurenet's) hash names that network and
+ * the policy denies the call (network_not_testnet); one that verifies nowhere means a changed envelope.
  * Fee bumps: the owner signs the inner transaction (and the fee bump too when it pays the fee).
  */
 import { NETWORK_PASSPHRASE } from "@pera/core/constants";
 import { PeraError } from "@pera/core/errors";
 import type { DecodedEffects } from "@pera/policy";
 import { attachSignature, parseTxEnvelope, txHashHex, verifySignature } from "@pera/stellar";
-import { FeeBumpTransaction, Keypair, extractBaseAddress, xdr, type Transaction } from "@stellar/stellar-sdk";
+import { FeeBumpTransaction, Keypair, Networks, TransactionBuilder, extractBaseAddress, xdr, type Transaction } from "@stellar/stellar-sdk";
 import { isUnsignedOwnerEntry } from "./sign-auth";
 import { signTx, submitOutcome } from "./steps";
 import type { BuiltStep, CardItem, StepOutcome, StepSigner, ToolContext } from "./types";
@@ -39,34 +40,79 @@ export function hasValidSignature(signatures: readonly xdr.DecoratedSignature[],
   return signatures.some((d) => sameBytes(d.hint.value, hint) && verifySignature(account, hash, d.signature.value));
 }
 
-/**
- * Every signature whose hint names one of `accounts` must verify over `hash` (testnet) for one of
- * them. Signatures by other keys (co-signers pera cannot know) are left alone.
- */
-function checkSignatures(signatures: readonly xdr.DecoratedSignature[], accounts: readonly string[], hash: Uint8Array, what: string): void {
-  for (const d of signatures) {
-    const named = accounts.filter((a) => sameBytes(Keypair.fromPublicKey(a).signatureHint(), d.hint.value));
-    if (named.length > 0 && !named.some((a) => verifySignature(a, hash, d.signature.value))) {
-      throw new PeraError(
-        "invalid_xdr",
-        `The ${what} carries a signature by ${named.join(" or ")} that does not verify over its Stellar testnet hash: it was made for another network or the envelope was changed after signing.`,
-        { details: { signer: named[0] } },
-      );
-    }
+/** Networks other than testnet a signature is recognised for (CAIP-2 id, passphrase). */
+const OTHER_NETWORKS: ReadonlyArray<readonly [network: string, passphrase: string]> = [
+  ["stellar:pubnet", Networks.PUBLIC],
+  ["stellar:futurenet", Networks.FUTURENET],
+];
+
+/** One set of signatures in an envelope: who may have made them, and the hash they sign on each network. */
+interface SignatureGroup {
+  what: string;
+  signatures: readonly xdr.DecoratedSignature[];
+  accounts: readonly string[];
+  testnet: Uint8Array;
+  hashOn: (passphrase: string) => Uint8Array;
+}
+
+function signatureGroups(envelope: Transaction | FeeBumpTransaction): SignatureGroup[] {
+  const raw = envelope.toEnvelope();
+  const on = (passphrase: string) => TransactionBuilder.fromXDR(raw, passphrase);
+  if (!(envelope instanceof FeeBumpTransaction)) {
+    return [{ what: "transaction", signatures: envelope.signatures, accounts: txSigners(envelope), testnet: envelope.hash(), hashOn: (p) => on(p).hash() }];
+  }
+  const inner = envelope.innerTransaction;
+  const innerOn = (p: string) => (on(p) as FeeBumpTransaction).innerTransaction.hash();
+  return [
+    { what: "inner transaction", signatures: inner.signatures, accounts: txSigners(inner), testnet: inner.hash(), hashOn: innerOn },
+    { what: "fee bump", signatures: envelope.signatures, accounts: [extractBaseAddress(envelope.feeSource)], testnet: envelope.hash(), hashOn: (p) => on(p).hash() },
+  ];
+}
+
+/** Each signature by one of the group's accounts that does not verify over its testnet hash. */
+function* foreignSignatures(g: SignatureGroup): Generator<{ named: string[]; signature: Uint8Array }> {
+  for (const d of g.signatures) {
+    const named = g.accounts.filter((a) => sameBytes(Keypair.fromPublicKey(a).signatureHint(), d.hint.value));
+    if (named.length > 0 && !named.some((a) => verifySignature(a, g.testnet, d.signature.value))) yield { named, signature: d.signature.value };
   }
 }
 
 /**
+ * The network (CAIP-2) other than testnet that a signature already in the envelope was made for: one
+ * by a known account (a source, or the fee bump's fee source) that fails over the testnet hash and
+ * verifies over that network's hash. null when there is none. Throws PeraError("invalid_xdr") for an
+ * envelope that does not parse.
+ */
+export function signedForNetwork(envelopeXdr: string): string | null {
+  for (const g of signatureGroups(parseTxEnvelope(envelopeXdr))) {
+    for (const { named, signature } of foreignSignatures(g)) {
+      const found = OTHER_NETWORKS.find(([, passphrase]) => named.some((a) => verifySignature(a, g.hashOn(passphrase), signature)));
+      if (found) return found[0];
+    }
+  }
+  return null;
+}
+
+/**
  * Parses the envelope on testnet (strict base64, PeraError("invalid_xdr")) and checks the signatures
- * it already carries: the inner ones against the inner hash, the fee bump's against its own hash.
+ * it already carries: every one whose hint names a known account (the inner ones against the inner
+ * hash, the fee bump's against its own hash) must verify on testnet. Signatures by other keys
+ * (co-signers pera cannot know) are left alone.
  */
 export function parseSignableTransaction(envelopeXdr: string): SignableTransaction {
   const envelope = parseTxEnvelope(envelopeXdr);
   const feeBump = envelope instanceof FeeBumpTransaction ? envelope : null;
   const inner = feeBump ? feeBump.innerTransaction : (envelope as Transaction);
-  checkSignatures(inner.signatures, txSigners(inner), inner.hash(), feeBump ? "inner transaction" : "transaction");
+  for (const g of signatureGroups(envelope)) {
+    for (const { named } of foreignSignatures(g)) {
+      throw new PeraError(
+        "invalid_xdr",
+        `The ${g.what} carries a signature by ${named.join(" or ")} that does not verify over its Stellar testnet hash: it was made for another network or the envelope was changed after signing.`,
+        { details: { signer: named[0] } },
+      );
+    }
+  }
   const feeSource = feeBump ? extractBaseAddress(feeBump.feeSource) : extractBaseAddress(inner.source);
-  if (feeBump) checkSignatures(feeBump.signatures, [feeSource], feeBump.hash(), "fee bump");
   return { envelope, feeBump, inner, feeSource };
 }
 

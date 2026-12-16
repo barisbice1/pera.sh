@@ -7,12 +7,14 @@ import { idempotencyKeyFor } from "@pera/privy";
 import { GRANT_DATA_NAME, txHashHex, txPreconditions } from "@pera/stellar";
 import { sep53HashHex } from "@pera/stellar/pure";
 import { ALICE } from "@pera/stellar/testing";
+import { OTHER_CONTRACT, STRANGER, swapTx, type FakeReply } from "@pera/swap/testing";
 import { Account, Asset, Keypair, Networks, Operation, TransactionBuilder } from "@stellar/stellar-sdk";
-import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { afterAll, afterEach, beforeAll, describe, expect, it } from "vitest";
 import { z } from "zod";
 import type { AppContext, StellarGateway } from "../context";
 import {
   TEST_DEMO_CONTRACT_ID,
+  TEST_SOROSWAP_ROUTER,
   activateTestGrant,
   buildTestContext,
   fakeServices,
@@ -25,6 +27,7 @@ import {
 } from "../testing";
 import { decimalAmount, inputBase } from "../tools/common";
 import { decodeTx, ownerSorobanCall, txStep } from "../tools/steps";
+import { swapTool } from "../tools/swap";
 import type { AgentCaller, ToolContext, ToolDefinition, ToolRegistry, ToolResult } from "../tools/types";
 import { NOT_FOUND_GRACE_MS, createApprovalsService } from "./approvals";
 import { deploymentDefaultPolicy, loadUsage } from "./loaders";
@@ -402,6 +405,108 @@ describe("runTool: deny", () => {
     expect(await operationOf(owner.userId, r.operation_id)).toMatchObject({ status: "denied", effects: { intent: { destination: dest, amount: "11" } } });
   });
 
+  it("denies a URL the pay guard refused during the lookup (pay_url_blocked), in both modes; other lookup errors fail", async () => {
+    const blocked = new PeraError("pay_url_blocked", "demo.pera.test resolves to 10.0.0.8, a private address.", { details: { stage: "connect", reason: "private_address" } });
+    const h = harness({ sign: paymentTool({ resolveError: blocked }) });
+    for (const who of [await newOwner(), await autoOwner()]) {
+      const rawSigns = tc.privy.rawSignCount;
+      const r = expectStatus(await h.operations.runTool(who.caller, "sign", pay(who.dest, "1")), "denied");
+      expect(r).toEqual({ status: "denied", operation_id: r.operation_id, tool: "sign", rule: "pay_url_blocked", reason: `${RULES.pay_url_blocked.text} ${blocked.message}` });
+      expect(await operationOf(who.owner.userId, r.operation_id)).toMatchObject({ status: "denied", verdict: "deny", rule: "pay_url_blocked", result: r });
+      expect(await approvalsOf(who.owner.userId)).toEqual([]);
+      expect(h.events.forUser(who.owner.userId)).toEqual([]);
+      expect(tc.privy.rawSignCount).toBe(rawSigns);
+    }
+    const other = harness({ sign: paymentTool({ resolveError: new PeraError("pay_timeout", "The resource did not answer within 5 s.") }) });
+    const { caller, dest } = await newOwner();
+    expect(expectStatus(await other.operations.runTool(caller, "sign", pay(dest, "1")), "failed").error).toMatchObject({ code: "pay_timeout" });
+  });
+
+  describe("a swap route that builds what pera refuses to sign (plan 5.4)", () => {
+    /** Soroswap's test USDC: the fake's default quote (the recorded router quote) sells 1 XLM for it. */
+    const SUSDC = "CB3TLW74NBIOT3BUWOZ3TUM6RFDF6A4GVIRUQRQZABG5KPOUL4JJOV2F";
+    const swapInput = { reason: "rebalance", asset_in: "XLM", asset_out: SUSDC, amount: "1" };
+
+    afterEach(() => {
+      tc.useSoroswap({});
+    });
+
+    /**
+     * POST /quote/build: the router swap of the quote sent back, for `from`, with `tamper` applied. Its
+     * sequence is never the owner's next one, so building step 0 always quotes and builds again.
+     */
+    function buildReply(body: unknown, tamper: { recipient?: string; contract?: string } = {}): FakeReply {
+      const b = body as { quote: { assetIn: string; assetOut: string; amountIn: string; otherAmountThreshold: string }; from: string };
+      const envelope = swapTx({
+        kind: "router",
+        owner: b.from,
+        contract: tamper.contract ?? TEST_SOROSWAP_ROUTER,
+        recipient: tamper.recipient ?? b.from,
+        tokenIn: b.quote.assetIn,
+        tokenOut: b.quote.assetOut,
+        amountIn: BigInt(b.quote.amountIn),
+        minOut: BigInt(b.quote.otherAmountThreshold),
+      });
+      return { status: 201, body: { xdr: envelope } };
+    }
+
+    /** An owner without a grant, and one whose grant lets this agent swap without asking. */
+    async function bothModes(): Promise<Setup[]> {
+      const asked = await newOwner();
+      const auto = await newOwner();
+      await activateTestGrant(tc, auto.owner, { autoTools: ["swap"], agentTokenHashes: [auto.caller.tokenHash] });
+      return [asked, auto];
+    }
+
+    it("denies a Soroswap build that pays a stranger with swap_recipient_not_owner, in both modes, and never tries the classic path", async () => {
+      const calls = tc.useSoroswap({ build: (body) => buildReply(body, { recipient: STRANGER }) })!;
+      const h = harness({ swap: swapTool });
+      for (const who of await bothModes()) {
+        const rawSigns = tc.privy.rawSignCount;
+        const queries = tc.chain.pathQueries.length;
+        const r = expectStatus(await h.operations.runTool(who.caller, "swap", swapInput), "denied");
+        expect(r).toEqual({ status: "denied", operation_id: r.operation_id, tool: "swap", rule: "swap_recipient_not_owner", reason: expect.stringContaining(STRANGER) });
+        expect(r.reason.startsWith(`${RULES.swap_recipient_not_owner.text} pera refused the swap transaction: `)).toBe(true);
+        expect(await operationOf(who.owner.userId, r.operation_id)).toMatchObject({ status: "denied", verdict: "deny", rule: "swap_recipient_not_owner", result: r });
+        expect(await approvalsOf(who.owner.userId)).toEqual([]);
+        expect(h.events.forUser(who.owner.userId)).toEqual([]);
+        expect(await spendOf(who.owner.userId, r.operation_id)).toEqual([]);
+        expect(tc.privy.rawSignCount).toBe(rawSigns);
+        expect(tc.chain.pathQueries).toHaveLength(queries);
+      }
+      expect(calls.map((c) => c.path)).toEqual(["/quote", "/quote/build", "/quote", "/quote/build"]);
+    });
+
+    it("denies the same way when step 0 is quoted and built again and that build pays a stranger", async () => {
+      let builds = 0;
+      const calls = tc.useSoroswap({ build: (body) => buildReply(body, ++builds === 1 ? {} : { recipient: STRANGER }) })!;
+      const h = harness({ swap: swapTool });
+      const { owner, caller } = await newOwner();
+      const r = expectStatus(await h.operations.runTool(caller, "swap", swapInput), "denied");
+      expect(r).toMatchObject({ rule: "swap_recipient_not_owner", reason: expect.stringContaining(STRANGER) });
+      // resolve()'s build passed; it is not the owner's next transaction, so step 0 was quoted and built again.
+      expect(calls.map((c) => c.path)).toEqual(["/quote", "/quote/build", "/quote", "/quote/build"]);
+      expect(await operationOf(owner.userId, r.operation_id)).toMatchObject({ status: "denied", verdict: "deny", rule: "swap_recipient_not_owner", effects: { intent: { route: "soroswap" } } });
+      expect(await approvalsOf(owner.userId)).toEqual([]);
+      expect(h.events.forUser(owner.userId)).toEqual([]);
+    });
+
+    it("denies any other refused route transaction (here another contract) with swap_xdr_rejected, in both modes", async () => {
+      tc.useSoroswap({ build: (body) => buildReply(body, { contract: OTHER_CONTRACT }) });
+      const h = harness({ swap: swapTool });
+      for (const who of await bothModes()) {
+        const rawSigns = tc.privy.rawSignCount;
+        const r = expectStatus(await h.operations.runTool(who.caller, "swap", swapInput), "denied");
+        expect(r).toMatchObject({ rule: "swap_xdr_rejected", reason: expect.stringContaining(OTHER_CONTRACT) });
+        expect(r.reason.startsWith(`${RULES.swap_xdr_rejected.text} pera refused the swap transaction: `)).toBe(true);
+        expect(await operationOf(who.owner.userId, r.operation_id)).toMatchObject({ status: "denied", verdict: "deny", rule: "swap_xdr_rejected", result: r });
+        expect(await approvalsOf(who.owner.userId)).toEqual([]);
+        expect(h.events.forUser(who.owner.userId)).toEqual([]);
+        expect(tc.privy.rawSignCount).toBe(rawSigns);
+      }
+    });
+  });
+
   it("denies the 11th open card with too_many_pending", async () => {
     const h = harness({ sign: paymentTool() });
     const { owner, caller, dest } = await newOwner();
@@ -586,6 +691,32 @@ describe("runTool: auto", () => {
     expect(JSON.stringify(r)).not.toContain("socket hang up");
     expect(await operationOf(owner.userId, r.operation_id)).toMatchObject({ status: "failed", result: r });
     expect((await spendOf(owner.userId, r.operation_id)).map((e) => e.state)).toEqual(["settled"]);
+  });
+
+  it("a later step whose build is refused (swap_xdr_rejected, pay_url_blocked) fails the call, never a deny: what landed stays", async () => {
+    const refusals = [
+      new PeraError("swap_xdr_rejected", "pera refused the swap transaction: to is a stranger, not the owner", {
+        details: { step: "swap", problems: [{ code: "recipient_not_owner", message: "to is a stranger, not the owner" }] },
+      }),
+      new PeraError("pay_url_blocked", "Redirects are not followed (HTTP 302).", { details: { stage: "response", reason: "redirect", status: 302 } }),
+    ];
+    for (const refusal of refusals) {
+      const base = stepsTool(["step_one", "step_two"]);
+      const tool: typeof base = {
+        ...base,
+        async build(intent, index, done, tctx) {
+          if (index === 1) throw refusal;
+          return base.build(intent, index, done, tctx);
+        },
+      };
+      const h = harness({ write: tool });
+      const { owner, caller } = await autoOwner();
+      const r = expectStatus(await h.operations.runTool(caller, "write", { reason: "two calls" }), "failed");
+      expect(r.error).toEqual({ code: refusal.code, message: refusal.message });
+      expect(r.tx_hashes).toHaveLength(1);
+      expect(await operationOf(owner.userId, r.operation_id)).toMatchObject({ status: "failed", verdict: "allow", result: r });
+      expect((await spendOf(owner.userId, r.operation_id)).map((e) => e.state)).toEqual(["settled"]);
+    }
   });
 
   it("an unexpected error before anything reached the network keeps the plain message", async () => {

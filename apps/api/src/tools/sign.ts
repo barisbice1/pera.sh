@@ -24,6 +24,7 @@ import {
   maxTimeOf,
   minTimeOf,
   parseSignableTransaction,
+  signedForNetwork,
   sorobanDataOf,
   type SignableTransaction,
 } from "./sign-tx";
@@ -242,6 +243,9 @@ export const signTool: ToolDefinition<SignInput, SignIntent> = {
     switch (input.kind) {
       case "transaction": {
         const envelopeXdr = required(input.xdr, "xdr");
+        // Already signed for another network: the request phase denies it (network_not_testnet).
+        const network = signedForNetwork(envelopeXdr);
+        if (network !== null) return { tool: "sign", kind: "transaction", effects: { ...decodeTx(tctx, envelopeXdr), network } };
         parseSignableTransaction(envelopeXdr);
         return { tool: "sign", kind: "transaction", effects: decodeTx(tctx, envelopeXdr) };
       }
