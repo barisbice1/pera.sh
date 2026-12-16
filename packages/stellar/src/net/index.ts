@@ -6,3 +6,4 @@ export * from "./submit";
 export * from "./balances";
 export * from "./data";
 export * from "./spec";
+export * from "./authorized-transfer";

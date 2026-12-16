@@ -4,3 +4,4 @@ export { decodeTransaction } from "./transaction";
 export { decodeAuthEntry } from "./auth-entry";
 export { decodeMessage } from "./message";
 export { scValToJson } from "./scval";
+export { readTransferEvent, type TransferEvent } from "./events";

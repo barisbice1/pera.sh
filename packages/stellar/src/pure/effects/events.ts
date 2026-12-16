@@ -48,6 +48,29 @@ export function decodeEvents(events: readonly xdr.DiagnosticEvent[], c: EffectsC
   }
 }
 
+/** A token transfer as an event carries it (from, to, base-10 amount); `asset` is the SAC asset topic, null in the SEP-41 shape. */
+export interface TransferEvent {
+  from: string;
+  to: string;
+  amount: string;
+  asset: string | null;
+}
+
+/**
+ * A "transfer" event's topics and data in either shape decodeEvents reads (CAP-67 SAC: transfer,
+ * from, to, asset; SEP-41: transfer, from, to), e.g. from RPC getEvents; null for anything else.
+ * It says nothing about the contract that emitted it: the caller checks that.
+ */
+export function readTransferEvent(topics: readonly xdr.ScVal[], data: xdr.ScVal): TransferEvent | null {
+  const head = topics[0];
+  if (head?.type !== "scvSymbol" || xdrText(head.sym) !== "transfer") return null;
+  const last = topics[topics.length - 1];
+  const sac = last?.type === "scvString";
+  const parsed = readEvent("transfer", sac ? topics.slice(1, -1) : topics.slice(1), data);
+  if (parsed?.kind !== "transfer") return null;
+  return { from: parsed.from, to: parsed.to, amount: parsed.amount, asset: sac ? strictText(last.str) : null };
+}
+
 /**
  * Reads the topics after the name (without the SAC asset topic). Both shapes share the address
  * layout: transfer [from, to]; mint [to] or the older [admin, to]; burn [from]; clawback [from] or
