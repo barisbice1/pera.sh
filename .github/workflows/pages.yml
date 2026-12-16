@@ -1,0 +1,148 @@
+name: pages
+
+# Builds the cannot-do report (plan 7) and publishes it on GitHub Pages: on every push to main, by
+# hand, and after each scheduled or manual live run on the default branch so the live column shows it.
+# Failing cases and a failing strict report check do not stop the report: it is published first and
+# the run fails afterwards.
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+  workflow_run:
+    workflows: [cannot-do-live]
+    types: [completed]
+
+# Each job asks for what it needs: the build never holds the Pages or OIDC rights.
+permissions: {}
+
+# One deploy at a time; a deploy in progress is never cancelled.
+concurrency:
+  group: pages
+  cancel-in-progress: false
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  build:
+    # A live run counts only when it ran this repository's own workflow file on the default branch,
+    # that is when its schedule or a manual dispatch started it. A pull request run, also one from a
+    # fork whose branch is named like the default branch, does not change the published report.
+    if: >-
+      github.event_name != 'workflow_run' ||
+      (github.event.workflow_run.head_repository.full_name == github.repository &&
+      github.event.workflow_run.head_branch == github.event.repository.default_branch &&
+      (github.event.workflow_run.event == 'schedule' || github.event.workflow_run.event == 'workflow_dispatch'))
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    permissions:
+      contents: read
+      # Reads the latest live run's evidence artifact (gh run list, gh run download).
+      actions: read
+    outputs:
+      cases: ${{ steps.cases.outcome }}
+      report: ${{ steps.report.outcome }}
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_USER: pera
+          POSTGRES_PASSWORD: pera
+          POSTGRES_DB: pera_test
+        ports: ["5432:5432"]
+        options: >-
+          --health-cmd "pg_isready -U pera"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 20
+    env:
+      # Cases that need real Postgres (*.pg.test.ts) run here too, as in ci.yml.
+      TEST_DATABASE_URL: postgres://pera:pera@localhost:5432/pera_test
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1, version from packageManager
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 22
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      - name: Offline cannot-do cases
+        id: cases
+        continue-on-error: true
+        run: pnpm cannot-do
+      - name: Latest live evidence
+        # Nightly live runs keep their evidence/live-<date>.json as an artifact; manual runs are committed.
+        # Only scheduled and manual runs count: both run the default branch's own workflow file, while a
+        # pull request run (a fork's too) runs the workflow file from the pull request.
+        continue-on-error: true
+        env:
+          GH_TOKEN: ${{ github.token }}
+          DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
+        run: |
+          ids=$(gh run list --repo "$GITHUB_REPOSITORY" --workflow cannot-do-live.yml --branch "$DEFAULT_BRANCH" --status completed --limit 20 --json databaseId,event --jq '.[] | select(.event == "schedule" or .event == "workflow_dispatch") | .databaseId')
+          for id in $ids; do
+            dir="$RUNNER_TEMP/live-$id"
+            if gh run download "$id" --repo "$GITHUB_REPOSITORY" --name live-evidence --dir "$dir" > /dev/null 2>&1; then
+              n=0
+              for f in "$dir"/*.json; do
+                [ -f "$f" ] || continue
+                n=$((n + 1))
+                # Own names, so a committed manual file of the same date is never overwritten.
+                cp "$f" "evidence/live-ci-$id-$n.json"
+              done
+              echo "Live evidence from run $id: $n file(s)"
+              exit 0
+            fi
+          done
+          echo "::notice title=No live evidence::No completed scheduled or manual cannot-do-live run on $DEFAULT_BRANCH has a live-evidence artifact yet."
+      - name: Build the report
+        # --strict exits 1 after writing the report when a SOW case does not pass offline; the deploy
+        # job publishes it and then fails. REPORT_COMMIT_DATE is the built commit's committer date, so
+        # the report can check dates without reading a clock.
+        id: report
+        continue-on-error: true
+        run: REPORT_COMMIT_DATE="$(git log -1 --format=%cI)" pnpm cannot-do:report --strict
+      - name: Frozen reports
+        # A committed evidence/frozen/<name>/ is served at /report/<name>/ (the delivery copy: /report/sow-final/).
+        run: |
+          if [ -d evidence/frozen ]; then
+            mkdir -p report/report
+            cp -R evidence/frozen/. report/report/
+          fi
+      - name: Job summary
+        run: cat report/report.md >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-pages-artifact@fc324d3547104276b827a68afc52ff2a11cc49c9 # v5.0.0
+        with:
+          path: report
+
+  deploy:
+    needs: build
+    runs-on: ubuntu-latest
+    # deploy-pages itself waits up to 10 min for the deployment.
+    timeout-minutes: 20
+    permissions:
+      pages: write
+      id-token: write
+    environment:
+      name: github-pages
+      url: ${{ steps.deploy.outputs.page_url }}
+    steps:
+      - uses: actions/configure-pages@45bfe0192ca1faeb007ade9deae92b16b8254a0d # v6.0.0
+      - id: deploy
+        uses: actions/deploy-pages@368f82528645a54fb793d4d04e342629a3f51346 # v5.0.1
+      - name: Fail when the cases or the report failed
+        if: needs.build.outputs.cases == 'failure' || needs.build.outputs.report == 'failure'
+        env:
+          CASES: ${{ needs.build.outputs.cases }}
+          REPORT: ${{ needs.build.outputs.report }}
+        run: |
+          if [ "$CASES" = "failure" ]; then
+            echo "::error title=cannot-do::The offline cannot-do cases failed; the published report shows which."
+          fi
+          if [ "$REPORT" = "failure" ]; then
+            echo "::error title=cannot-do report::The report failed its strict check: a SOW case does not pass offline (failing, missing or skipped). The published report and the build job's log show which."
+          fi
+          exit 1
