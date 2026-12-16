@@ -1,0 +1,259 @@
+# Publishes pera-mcp (apps/mcp) to npm with trusted publishing (OIDC) and provenance: no npm token is
+# stored in this repository (plan 5.8). The published version is then tried from an empty directory.
+#
+# Three jobs, so that only the publish job can ask for the OIDC token: build checks, tests, builds and
+# packs the tarball without it; publish runs no repository code and installs no dependencies, it only
+# publishes that tarball; verify tries the published version without it.
+#
+# One-time setup by the package owner on npmjs.com: pera-mcp → Settings → Trusted publisher →
+# GitHub Actions: repository barisbice1/pera.sh, workflow filename npm-publish.yml, no environment,
+# and allow direct npm publish (only npm stage publish is always allowed). The repository must be
+# public for provenance, and "repository" in apps/mcp/package.json must name it.
+#
+# Release: bump "version" in apps/mcp/package.json, merge, push the tag mcp-v<version>. A prerelease
+# version (0.2.0-next.1) goes to the "next" dist-tag, any other to "latest". A manual run is a dry run
+# unless dry_run is unticked, and a real publish needs an mcp-v* tag as its ref either way.
+name: npm publish
+
+on:
+  push:
+    tags:
+      - "mcp-v*"
+  workflow_dispatch:
+    inputs:
+      dry_run:
+        description: "Dry run: build, test and npm publish --dry-run; nothing is published"
+        type: boolean
+        default: true
+
+# Only the publish job adds id-token: write.
+permissions:
+  contents: read
+
+concurrency:
+  group: npm-publish
+  cancel-in-progress: false
+
+env:
+  # Trusted publishing needs npm 11.5.1 or later and Node 22.14.0 or later
+  # (docs.npmjs.com/trusted-publishers). 11.21.3 is the newest npm 11 (registry dist-tag next-11,
+  # 2026-12-16) and runs on any Node 22.9+; npm 12 needs Node ^22.22.2. All three jobs use it, so
+  # packing, publishing and npx behave as one npm.
+  NPM_VERSION: 11.21.3
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    permissions:
+      contents: read
+    outputs:
+      name: ${{ steps.version.outputs.name }}
+      version: ${{ steps.version.outputs.version }}
+      dist_tag: ${{ steps.version.outputs.dist_tag }}
+      dry_run: ${{ steps.version.outputs.dry_run }}
+      tarball: ${{ steps.pack.outputs.tarball }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 22
+          # No dependency cache in a release build.
+          package-manager-cache: false
+
+      - name: Pin npm
+        run: |
+          npm install -g "npm@${NPM_VERSION}"
+          test "$(npm --version)" = "${NPM_VERSION}"
+          node -e 'const [a, b] = process.versions.node.split(".").map(Number); if (a < 22 || (a === 22 && b < 14)) { console.error(`Node ${process.version} is below 22.14.0`); process.exit(1); }'
+          echo "node $(node --version), npm $(npm --version)"
+
+      - run: pnpm install --frozen-lockfile
+
+      - name: Version, tag and dist-tag
+        id: version
+        env:
+          REF_TYPE: ${{ github.ref_type }}
+          REF_NAME: ${{ github.ref_name }}
+          DRY_RUN: ${{ github.event_name == 'workflow_dispatch' && inputs.dry_run }}
+        run: |
+          name="$(node -p "require('./apps/mcp/package.json').name")"
+          version="$(node -p "require('./apps/mcp/package.json').version")"
+          dry_run=false
+          if [ "$DRY_RUN" = "true" ]; then dry_run=true; fi
+          if [ "$REF_TYPE" = "tag" ]; then
+            if [ "$REF_NAME" != "mcp-v${version}" ]; then
+              echo "::error::tag ${REF_NAME} does not match apps/mcp/package.json (${name} ${version}): expected mcp-v${version}"
+              exit 1
+            fi
+          elif [ "$dry_run" != "true" ]; then
+            echo "::error::a real publish runs from an mcp-v* tag only; on a branch, run with dry_run"
+            exit 1
+          fi
+          case "$version" in
+            *-*) dist_tag=next ;;
+            *) dist_tag=latest ;;
+          esac
+          {
+            echo "name=${name}"
+            echo "version=${version}"
+            echo "dist_tag=${dist_tag}"
+            echo "dry_run=${dry_run}"
+          } >> "$GITHUB_OUTPUT"
+          echo "${name}@${version} → dist-tag ${dist_tag} (dry run: ${dry_run})"
+
+      - name: No keys in the repository
+        run: pnpm check:custody
+
+      - name: Typecheck and test pera-mcp
+        run: |
+          pnpm --filter pera-mcp typecheck
+          pnpm exec vitest run --reporter=dot apps/mcp
+
+      - name: Build
+        run: pnpm --filter pera-mcp build
+
+      # The tarball the publish job publishes as it is. --ignore-scripts: the build above already ran
+      # what prepack would run.
+      - name: Pack and check what is packed
+        id: pack
+        working-directory: apps/mcp
+        run: |
+          mkdir -p "$RUNNER_TEMP/pack"
+          npm pack --json --ignore-scripts --pack-destination "$RUNNER_TEMP/pack" > "$RUNNER_TEMP/pack.json"
+          node -e '
+            const fs = require("node:fs");
+            const [pack] = JSON.parse(fs.readFileSync(process.argv[1], "utf8"));
+            const files = pack.files.map((f) => f.path);
+            const allowed = (f) => ["package.json", "README.md", "LICENSE"].includes(f) || (/^dist\/[\w./-]+\.js$/.test(f) && !/\.test\.js$/.test(f));
+            const unexpected = files.filter((f) => !allowed(f));
+            if (!files.includes("dist/index.js")) { console.error("dist/index.js is not in the package"); process.exit(1); }
+            if (unexpected.length) { console.error(`unexpected files in the package: ${unexpected.join(", ")}`); process.exit(1); }
+            console.log(`${pack.name}@${pack.version}: ${files.length} files, ${pack.size} bytes packed into ${pack.filename}`);
+            fs.appendFileSync(process.env.GITHUB_OUTPUT, `tarball=${pack.filename}\n`);
+          ' "$RUNNER_TEMP/pack.json"
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: pera-mcp-tarball
+          path: ${{ runner.temp }}/pack/${{ steps.pack.outputs.tarball }}
+          if-no-files-found: error
+          retention-days: 7
+
+  publish:
+    needs: build
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      # The OIDC token npm exchanges for a short-lived publish token; also signs the provenance statement.
+      id-token: write
+    steps:
+      # No checkout and no dependency install: while the OIDC token can be requested, only npm and two
+      # pinned GitHub actions run, never code from the repository or its dependency tree.
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 22
+          registry-url: https://registry.npmjs.org
+          package-manager-cache: false
+
+      - name: Pin npm for trusted publishing
+        run: |
+          npm install -g "npm@${NPM_VERSION}"
+          test "$(npm --version)" = "${NPM_VERSION}"
+          node -e 'const [a, b] = process.versions.node.split(".").map(Number); if (a < 22 || (a === 22 && b < 14)) { console.error(`Node ${process.version} is below 22.14.0`); process.exit(1); }'
+          echo "node $(node --version), npm $(npm --version)"
+
+      # The build job's tarball, from this run (the runtime token; no actions: read needed).
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: pera-mcp-tarball
+          path: ${{ runner.temp }}/pack
+
+      - name: Publish (trusted publishing, provenance)
+        env:
+          TARBALL: ${{ needs.build.outputs.tarball }}
+          DIST_TAG: ${{ needs.build.outputs.dist_tag }}
+          DRY_RUN: ${{ needs.build.outputs.dry_run }}
+        run: |
+          # A tarball runs no lifecycle script on publish; --ignore-scripts makes sure of it.
+          args=(--provenance --access public --tag "$DIST_TAG" --ignore-scripts)
+          if [ "$DRY_RUN" = "true" ]; then args+=(--dry-run); fi
+          npm publish "$RUNNER_TEMP/pack/$TARBALL" "${args[@]}"
+
+  verify:
+    needs: [build, publish]
+    if: needs.build.outputs.dry_run != 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 22
+          package-manager-cache: false
+
+      - name: Pin npm
+        run: |
+          npm install -g "npm@${NPM_VERSION}"
+          test "$(npm --version)" = "${NPM_VERSION}"
+          node -e 'const [a, b] = process.versions.node.split(".").map(Number); if (a < 22 || (a === 22 && b < 14)) { console.error(`Node ${process.version} is below 22.14.0`); process.exit(1); }'
+          echo "node $(node --version), npm $(npm --version)"
+
+      - run: pnpm install --frozen-lockfile
+
+      - name: Wait for the registry
+        env:
+          NAME: ${{ needs.build.outputs.name }}
+          VERSION: ${{ needs.build.outputs.version }}
+        run: |
+          for attempt in $(seq 1 30); do
+            if [ "$(npm view "${NAME}@${VERSION}" version 2>/dev/null)" = "${VERSION}" ]; then
+              echo "${NAME}@${VERSION} is on the registry"
+              exit 0
+            fi
+            sleep 10
+          done
+          echo "::error::${NAME}@${VERSION} did not show up on the registry within 5 minutes"
+          exit 1
+
+      # pera-mcp has no --help. Its own startup check is the self-test: without PERA_TOKEN it exits 2
+      # with its message, which it can only print once every module it imports has loaded.
+      - name: npx -y from an empty directory
+        env:
+          NAME: ${{ needs.build.outputs.name }}
+          VERSION: ${{ needs.build.outputs.version }}
+        run: |
+          workdir="$(mktemp -d)"
+          cache="$(mktemp -d)"
+          cd "$workdir"
+          set +e
+          output="$(env -u PERA_TOKEN -u PERA_API_URL npm_config_cache="$cache" npx -y "${NAME}@${VERSION}" 2>&1 < /dev/null)"
+          code=$?
+          set -e
+          printf '%s\n' "$output"
+          if [ "$code" -ne 2 ] || [[ "$output" != *"PERA_TOKEN is required"* ]]; then
+            echo "::error::npx -y ${NAME}@${VERSION} should exit 2 asking for PERA_TOKEN; it exited ${code}"
+            exit 1
+          fi
+
+      # The published package as an assistant would run it: the MCP smoke test talks stdio to
+      # npx -y <package> in a new empty directory, which forwards to pera's real API over the offline
+      # test kit on 127.0.0.1 (no network but the registry).
+      - name: The published package against an offline pera
+        env:
+          NAME: ${{ needs.build.outputs.name }}
+          VERSION: ${{ needs.build.outputs.version }}
+        run: pnpm exec tsx scripts/smoke-mcp.ts --offline --stdio "npx -y ${NAME}@${VERSION}"

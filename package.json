@@ -20,7 +20,8 @@
     "cannot-do": "vitest run tests/cannot-do --reporter=default --reporter=json --outputFile.json=tests/cannot-do/out/vitest.json",
     "cannot-do:report": "tsx tests/cannot-do/src/report.ts",
     "openapi": "tsx scripts/gen-openapi.ts",
-    "dev:mock": "tsx scripts/dev-mock.ts"
+    "dev:mock": "tsx scripts/dev-mock.ts",
+    "smoke:mcp": "tsx scripts/smoke-mcp.ts"
   },
   "devDependencies": {
     "@types/node": "22.20.8",
