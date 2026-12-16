@@ -326,6 +326,9 @@ importers:
       '@modelcontextprotocol/client':
         specifier: 2.5.0
         version: 2.5.0
+      '@pera/api':
+        specifier: workspace:*
+        version: link:../apps/api
       '@pera/cctp':
         specifier: workspace:*
         version: link:../packages/cctp

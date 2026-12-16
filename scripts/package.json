@@ -9,6 +9,7 @@
   },
   "dependencies": {
     "@modelcontextprotocol/client": "2.5.0",
+    "@pera/api": "workspace:*",
     "@pera/cctp": "workspace:*",
     "@pera/core": "workspace:*",
     "@pera/db": "workspace:*",
