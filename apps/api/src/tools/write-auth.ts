@@ -5,8 +5,10 @@
  * then simulates and assembles the call again with them (verifying a signature costs resources) and
  * signs that transaction. The card comes from a preview of the call with the entries' expiration set
  * and the resource fee counted twice, so the transaction finally signed never costs more than shown.
+ * When the call with the signed entries no longer simulates or would do more than the card showed,
+ * nothing is submitted and the outcome is unknown: the entries left pera and stay valid until their ledger.
  */
-import { BASE_FEE_STROOPS, NETWORK_PASSPHRASE } from "@pera/core/constants";
+import { BASE_FEE_STROOPS, LEDGER_SECONDS, NETWORK_PASSPHRASE } from "@pera/core/constants";
 import { PeraError } from "@pera/core/errors";
 import { formatAmount, type ContractRegistry, type DecodedEffects } from "@pera/policy";
 import { assemble } from "@pera/stellar";
@@ -97,7 +99,23 @@ function effectsGrowth(shown: DecodedEffects, final: DecodedEffects, registry: C
   return null;
 }
 
-const refused = (code: string, message: string): StepOutcome => ({ status: "failed", chainTxs: [], result: null, error: { code, message } });
+/** `text` ending as a sentence, so another one can follow it. */
+const sentence = (text: string): string => (/[.!?]$/.test(text.trim()) ? text.trim() : `${text.trim()}.`);
+
+/**
+ * execute stopped after signing the owner's entries: they went to the RPC with the second simulation
+ * and stay usable until ledger `validUntil` (about `until`, ISO). Nothing was submitted, yet the
+ * outcome is unknown, so the spend stays counted until then and the assistant is told not to retry.
+ */
+function signedNotSubmitted(code: string, reason: string, validUntil: number, until: string): StepOutcome {
+  return {
+    status: "unknown",
+    chainTxs: [],
+    result: null,
+    error: { code, message: `${sentence(reason)} The authorizations were signed but not submitted; they stay valid until ledger ${validUntil}. Do not retry.` },
+    unsubmitted: { kind: "auth_entry", hash: null, validUntil: until },
+  };
+}
 
 export interface OwnerAuthStepParams {
   tctx: ToolContext;
@@ -107,11 +125,19 @@ export interface OwnerAuthStepParams {
   simulation: rpc.Api.SimulateTransactionSuccessResponse;
 }
 
+/**
+ * The step for a call with at least one entry the owner signs (PeraError invalid_step otherwise: write
+ * builds a plain transaction step then). execute signs those entries before anything can refuse.
+ */
 export function ownerAuthStep(p: OwnerAuthStepParams): BuiltStep {
   const { tctx, intent, call, simulation } = p;
   const owner = tctx.owner.address;
   const entries = invokeAuth(call);
+  const count = entries.filter((e) => isOwnerEntry(e, owner)).length;
+  if (count === 0) throw new PeraError("invalid_step", `${intent.fn} on ${intent.contract} has no authorization for the owner to sign`);
   const validUntil = authValidUntil(0, simulation.latestLedger);
+  // When the signatures stop working: one ledger every LEDGER_SECONDS from the simulation's.
+  const until = new Date(tctx.app.clock.now() + (validUntil - simulation.latestLedger) * LEDGER_SECONDS * 1000).toISOString();
   if (!/^\d{1,20}$/.test(simulation.minResourceFee)) throw new PeraError("simulation_invalid", "the simulation's minResourceFee is not an amount");
   // The preview declares 100 + 2 × minResourceFee (within policy rule 4 p): the signed entries' cost is covered.
   const preview = assemble(
@@ -120,7 +146,6 @@ export function ownerAuthStep(p: OwnerAuthStepParams): BuiltStep {
   );
   const effects = decodeTx(tctx, preview.toXDR(), simulation);
   const maxTime = maxTimeOf(call);
-  const count = entries.filter((e) => isOwnerEntry(e, owner)).length;
   const authorizations = cardItem("Authorizations", `${count} signed by the owner before the transaction, valid until ledger ${validUntil}`);
   return {
     label: intent.fn,
@@ -137,15 +162,16 @@ export function ownerAuthStep(p: OwnerAuthStepParams): BuiltStep {
         }
         signed.push(xdr.SorobanAuthorizationEntry.fromXDR(await signOwnerEntry(tctx, signer, entry.toXDR("base64"), validUntil), "base64"));
       }
+      // From here on the owner's signed entries exist: a refusal is an unknown outcome, never a failure.
       const raw = callWithAuth(call, signed, BASE_FEE);
       const again = await tctx.app.stellar.simulate(raw);
       if (!rpc.Api.isSimulationSuccess(again) || rpc.Api.isSimulationRestore(again)) {
         const e = simulationFailure(intent, again);
-        return refused(e.code, `${e.message} The authorizations were signed but nothing was submitted.`);
+        return signedNotSubmitted(e.code, e.message, validUntil, until);
       }
       const final = assemble(raw, again).toXDR();
       const growth = effectsGrowth(effects, decodeTx(tctx, final, again), tctx.app.registry);
-      if (growth !== null) return refused("effects_changed", `With the authorizations signed, ${growth}; nothing was submitted.`);
+      if (growth !== null) return signedNotSubmitted("effects_changed", `With the authorizations signed, ${growth}.`, validUntil, until);
       return withReturnValue(await signAndSubmit(tctx, signer, final, { kind: "write" }));
     },
   };

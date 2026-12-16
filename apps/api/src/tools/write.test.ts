@@ -1,19 +1,26 @@
-import { STELLAR_NETWORK, USDC } from "@pera/core/constants";
+import { LEDGER_SECONDS, STELLAR_NETWORK, USDC } from "@pera/core/constants";
 import { stellarContractUrl } from "@pera/core/explorer";
+import { getApproval, getOperation, listSpendByOperation } from "@pera/db";
 import { TEST_DB_TIMEOUT_MS } from "@pera/db/testing";
 import { evaluate, type Policy, type RequestFacts } from "@pera/policy";
 import { authEntryPayload, txHashHex } from "@pera/stellar";
 import { addr, byDelegates, bySourceAccount, call, event, i128, simulation, str, sym } from "@pera/stellar/testing";
-import { Address, Keypair, StrKey, xdr, type Operation, type Transaction } from "@stellar/stellar-sdk";
+import { Address, Keypair, StrKey, rpc, xdr, type Operation, type Transaction } from "@stellar/stellar-sdk";
 import { afterAll, afterEach, beforeAll, describe, expect, it } from "vitest";
 import { z } from "zod";
+import { createApprovalsService } from "../services/approvals";
 import { deploymentDefaultPolicy, loadGrantState, loadPolicy, loadUsage, readChainState } from "../services/loaders";
+import { createOperationsService } from "../services/operations";
+import { UNKNOWN_MESSAGE } from "../services/pipeline";
+import { createSigningService } from "../services/signing";
 import {
   DEFAULT_RESOURCE_FEE,
   TEST_DEMO_CONTRACT_ID,
   activateTestGrant,
   buildTestContext,
   contractSpecOf,
+  fakeServices,
+  recordingEvents,
   sacApproveEvent,
   sacTransferEvent,
   type SimulationReply,
@@ -21,8 +28,10 @@ import {
   type TestOwner,
 } from "../testing";
 import { shortId } from "./sign-card";
-import type { BuiltStep, ToolContext } from "./types";
+import { ownerSorobanCall } from "./steps";
+import type { BuiltStep, ToolContext, ToolRegistry } from "./types";
 import { callableFunctions, writeTool } from "./write";
+import { ownerAuthStep } from "./write-auth";
 import { withReturnValue } from "./write-call";
 
 const DEMO = TEST_DEMO_CONTRACT_ID;
@@ -80,6 +89,11 @@ function addressEntry(address: string, root: xdr.SorobanAuthorizedInvocation): x
 
 /** True for the call pera builds after signing the owner's entries (the first simulation carries none). */
 const carriesAuth = (tx: Transaction): boolean => ((tx.operations[0] as Operation.InvokeHostFunction).auth ?? []).length > 0;
+
+/** What write adds when it stops after the owner's entries were signed, signed until `ledger`. */
+const signedNotSubmitted = (ledger: number) => `The authorizations were signed but not submitted; they stay valid until ledger ${ledger}. Do not retry.`;
+/** When entries signed now, until the current ledger + `ledgers`, expire (ISO). */
+const entryExpiry = (ledgers: number) => new Date(tc.clock.now() + ledgers * LEDGER_SECONDS * 1000).toISOString();
 
 /** tip simulates as moving `amount` USDC from `from` to the demo contract and runs that way on the chain. */
 function scriptTip(from: string, opts: { auth?: xdr.SorobanAuthorizationEntry[]; reply?: (tx: Transaction) => SimulationReply } = {}): void {
@@ -288,7 +302,7 @@ describe("write build and execute", () => {
     expect(tc.chain.trustlineOf(owner.wallet.address, "USDC")!.balance).toBe(usdc - TIP);
   });
 
-  it("does not submit when the call with the signed authorizations would do more than the card showed", async () => {
+  it("does not submit when the call with the signed authorizations would do more than the card showed: unknown, not failed", async () => {
     const from = owner.wallet.address;
     const other = StrKey.encodeContract(Buffer.alloc(32, 0x44));
     const usdc = (to: string, amount: bigint) => sacTransferEvent("USDC", from, to, amount);
@@ -309,15 +323,18 @@ describe("write build and execute", () => {
       const auth = [addressEntry(from, c.tree)];
       const changed: SimulationReply = { events: c.events, auth, ...(c.minResourceFee === undefined ? {} : { minResourceFee: c.minResourceFee }) };
       scriptTip(from, { auth, reply: (tx) => (carriesAuth(tx) ? changed : { events: c.shown ?? [usdc(DEMO, TIP)], auth }) });
+      const latest = tc.chain.currentLedger().sequence;
       const { step } = await prepare({ contract_id: DEMO, function: "tip", args: tipArgs(owner.wallet.address) });
       const submissions = tc.chain.submissions.length;
       const signer = owner.signer();
       expect(step.effects.fullyDecoded).toBe(true);
+      // The signed entry reached the RPC with the second simulation: it may still be used, so the spend stays counted.
       expect(await step.execute(signer)).toEqual({
-        status: "failed",
+        status: "unknown",
         chainTxs: [],
         result: null,
-        error: { code: "effects_changed", message: `With the authorizations signed, ${c.growth}; nothing was submitted.` },
+        error: { code: "effects_changed", message: `With the authorizations signed, ${c.growth}. ${signedNotSubmitted(latest + 60)}` },
+        unsubmitted: { kind: "auth_entry", hash: null, validUntil: entryExpiry(60) },
       });
       expect(signer.requests.map((r) => r.kind)).toEqual(["auth_entry"]);
       expect(tc.chain.submissions).toHaveLength(submissions);
@@ -325,29 +342,40 @@ describe("write build and execute", () => {
     }
   });
 
-  it("does not submit when the call with the signed authorizations no longer simulates", async () => {
-    const cases: [SimulationReply, { code: string; message: string }][] = [
-      [
-        { error: "HostError: Error(Contract, #7)" },
-        { code: "simulation_failed", message: `tip on ${DEMO} would fail with contract error #7: HostError: Error(Contract, #7) The authorizations were signed but nothing was submitted.` },
-      ],
-      [
-        { restore: true },
-        {
-          code: "simulation_restore_required",
-          message: `tip on ${DEMO} needs archived ledger entries restored before it can run. The authorizations were signed but nothing was submitted.`,
-        },
-      ],
+  it("does not submit when the call with the signed authorizations no longer simulates: unknown, not failed", async () => {
+    const cases: [SimulationReply, { code: string; reason: string }][] = [
+      // A reason without a closing full stop gets one before the next sentence.
+      [{ error: "HostError: Error(Contract, #7)" }, { code: "simulation_failed", reason: `tip on ${DEMO} would fail with contract error #7: HostError: Error(Contract, #7).` }],
+      [{ restore: true }, { code: "simulation_restore_required", reason: `tip on ${DEMO} needs archived ledger entries restored before it can run.` }],
     ];
-    for (const [again, error] of cases) {
+    for (const [again, { code, reason }] of cases) {
       const auth = [addressEntry(owner.wallet.address, tipTree(owner.wallet.address, TIP))];
       scriptTip(owner.wallet.address, { auth, reply: (tx) => (carriesAuth(tx) ? again : { events: [sacTransferEvent("USDC", owner.wallet.address, DEMO, TIP)], auth }) });
+      const latest = tc.chain.currentLedger().sequence;
       const { step } = await prepare({ contract_id: DEMO, function: "tip", args: tipArgs(owner.wallet.address) });
       const submissions = tc.chain.submissions.length;
-      expect(await step.execute(owner.signer())).toEqual({ status: "failed", chainTxs: [], result: null, error });
+      const signer = owner.signer();
+      expect(await step.execute(signer)).toEqual({
+        status: "unknown",
+        chainTxs: [],
+        result: null,
+        error: { code, message: `${reason} ${signedNotSubmitted(latest + 60)}` },
+        unsubmitted: { kind: "auth_entry", hash: null, validUntil: entryExpiry(60) },
+      });
+      expect(signer.requests.map((r) => r.kind)).toEqual(["auth_entry"]);
       expect(tc.chain.submissions).toHaveLength(submissions);
       cleanup.splice(0).forEach((off) => off());
     }
+  });
+
+  it("an owner authorization step needs an entry for the owner to sign", async () => {
+    scriptTip(owner.wallet.address);
+    const built = await ownerSorobanCall(tctx, { contract: DEMO, fn: "tip", args: [addr(owner.wallet.address), i128(TIP)] });
+    const sim = built.simulation;
+    if (!rpc.Api.isSimulationSuccess(sim)) throw new Error("expected a successful simulation");
+    const intent = { contract: DEMO, fn: "tip", args: tipArgs(owner.wallet.address) };
+    // Source-account authorization only: there is nothing to sign before the transaction.
+    expect(() => ownerAuthStep({ tctx, intent, call: built.tx, simulation: sim })).toThrow(expect.objectContaining({ code: "invalid_step" }));
   });
 
   it("refuses a simulation whose resource fee is not an amount", async () => {
@@ -447,5 +475,88 @@ describe("write and the policy", () => {
     scriptTip(sign.o.wallet.address);
     const { facts, step } = await prepare({ contract_id: DEMO, function: "tip", args: tipArgs(sign.o.wallet.address) }, sign.ctx);
     expect(evaluate({ ...(await sign.context()), phase: "effects", tool: "write", facts, steps: [{ effects: step.effects }] })).toMatchObject({ verdict: "ask", rule: "tool_not_auto" });
+  });
+});
+
+describe("write through the pipeline: owner authorizations signed, nothing submitted", () => {
+  /** The operations and approvals services over the real write tool and signing service. */
+  function services() {
+    const events = recordingEvents({ clock: tc.clock });
+    const stubs = fakeServices();
+    const tools = { write: writeTool } as ToolRegistry;
+    const signing = createSigningService(tc.ctx, { grants: stubs.grants, events });
+    const approvals = createApprovalsService(tc.ctx, { events, tools });
+    const operations = createOperationsService(tc.ctx, { events, grants: stubs.grants, signing, approvals, tools });
+    return { operations, approvals };
+  }
+  const spendOf = async (userId: string, operationId: string) => (await listSpendByOperation(tc.db, userId, operationId)).map((e) => ({ state: e.state, validUntil: e.validUntil }));
+  /** tip with one address entry for `from`, whose second simulation (with the signed entry) fails. */
+  const failingTip = (from: string) => {
+    const auth = [addressEntry(from, tipTree(from, TIP))];
+    scriptTip(from, { auth, reply: (tx) => (carriesAuth(tx) ? { error: "HostError: Error(Contract, #7)" } : { events: [sacTransferEvent("USDC", from, DEMO, TIP)], auth }) });
+  };
+  const tipInput = (from: string) => ({ reason: "tip the demo", contract_id: DEMO, function: "tip", args: tipArgs(from) });
+
+  it("auto: the operation is unknown and its spend stays counted, settled once the entries expired", async () => {
+    const s = services();
+    const o = await tc.createOwner({ usdc: "100000000" });
+    const { caller } = await tc.createAgent(o.userId);
+    await activateTestGrant(tc, o, { autoTools: ["write"], agentTokenHashes: [caller.tokenHash] });
+    failingTip(o.wallet.address);
+    const latest = tc.chain.currentLedger().sequence;
+    const rawSigns = tc.privy.rawSignCount;
+    const submissions = tc.chain.submissions.length;
+    const start = tc.clock.now();
+    try {
+      const r = await s.operations.runTool(caller, "write", tipInput(o.wallet.address));
+      // The step's own account reaches the assistant: what was signed, until when, not to retry.
+      expect(r).toMatchObject({ status: "unknown", tx_hashes: [] });
+      if (r.status !== "unknown") throw new Error("expected an unknown result");
+      expect(r.message).toMatch(/\. The authorizations were signed but not submitted; they stay valid until ledger \d+\. Do not retry\. Check approval_status with this operation_id later\.$/);
+      expect(r.message).not.toBe(UNKNOWN_MESSAGE);
+      // The entry was signed by pera's signer; nothing went to the network.
+      expect(tc.privy.rawSignCount).toBe(rawSigns + 1);
+      expect(tc.chain.submissions).toHaveLength(submissions);
+      const op = (await getOperation(tc.db, o.userId, r.operation_id))!;
+      expect(op).toMatchObject({ status: "unknown", effects: { outcomes: [{ status: "unknown", error: { code: "simulation_failed", message: expect.stringContaining(signedNotSubmitted(latest + 60)) } }] } });
+      const until = entryExpiry(60);
+      const spend = await spendOf(o.userId, r.operation_id);
+      expect(spend.length).toBeGreaterThan(0);
+      expect(spend).toEqual(spend.map(() => ({ state: "unknown", validUntil: until })));
+
+      // Still inside the entries' validity: counted as unknown.
+      await s.approvals.resolveUnknown();
+      expect((await spendOf(o.userId, r.operation_id)).map((e) => e.state)).toEqual(spend.map(() => "unknown"));
+      // Past it: an authorization entry stays spent (plan 5.2), never released.
+      tc.clock.set(Date.parse(until));
+      await s.approvals.resolveUnknown();
+      expect((await spendOf(o.userId, r.operation_id)).map((e) => e.state)).toEqual(spend.map(() => "settled"));
+    } finally {
+      tc.clock.set(start);
+    }
+  });
+
+  it("ask: the approval is unknown, not failed, and the spend stays counted", async () => {
+    const s = services();
+    const o = await tc.createOwner({ usdc: "100000000" });
+    const { caller } = await tc.createAgent(o.userId);
+    failingTip(o.wallet.address);
+    const latest = tc.chain.currentLedger().sequence;
+    const submissions = tc.chain.submissions.length;
+    const r = await s.operations.runTool(caller, "write", tipInput(o.wallet.address));
+    if (r.status !== "pending_approval") throw new Error(`expected pending_approval, got ${JSON.stringify(r)}`);
+    const prepared = await s.approvals.prepare(o.userId, r.approval_id);
+    const auth = prepared.approval.signingRequests[0]!;
+    expect(auth.kind).toBe("auth_entry");
+
+    const done = await s.approvals.submitSignatures(o.userId, r.approval_id, [o.sign(auth.hashHex)]);
+    expect(done).toMatchObject({ status: "unknown", next: false, result: { status: "unknown", tx_hashes: [] } });
+    expect(await getApproval(tc.db, o.userId, r.approval_id)).toMatchObject({ status: "unknown" });
+    expect(tc.chain.submissions).toHaveLength(submissions);
+    const op = (await getOperation(tc.db, o.userId, r.operation_id))!;
+    expect(op).toMatchObject({ status: "unknown", effects: { outcomes: [{ status: "unknown", error: { message: expect.stringContaining(signedNotSubmitted(latest + 60)) } }] } });
+    const spend = await spendOf(o.userId, r.operation_id);
+    expect(spend.length).toBeGreaterThan(0);
+    expect(spend).toEqual(spend.map(() => ({ state: "unknown", validUntil: entryExpiry(60) })));
   });
 });
