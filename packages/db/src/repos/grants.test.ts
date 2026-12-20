@@ -86,26 +86,29 @@ describe("grant lifecycle", () => {
     expect(g.rulesHash).toBe(rulesHash.toLowerCase());
   });
 
+  // Every step passes its own time: the grant expires 7 days after T0, so a step left on the real
+  // clock would stop activating once that date has passed.
   it("rejects transitions out of order", async () => {
     const { user } = await seedUser(db);
     const g = await draft(user.id);
-    expect(await activateGrant(db, { id: g.id, userId: user.id })).toBeNull();
-    await markGrantRecorded(db, { id: g.id, userId: user.id, manageDataTx: hex("a") });
-    expect(await markGrantRecorded(db, { id: g.id, userId: user.id, manageDataTx: hex("b") })).toBeNull();
-    await activateGrant(db, { id: g.id, userId: user.id });
-    expect(await activateGrant(db, { id: g.id, userId: user.id })).toBeNull();
-    expect(await endGrant(db, { id: g.id, userId: user.id, reason: "expired", from: ["recorded"] })).toBeNull();
-    await endGrant(db, { id: g.id, userId: user.id, reason: "expired" });
+    const ids = { id: g.id, userId: user.id };
+    expect(await activateGrant(db, { ...ids, now: at(1000) })).toBeNull();
+    expect(await markGrantRecorded(db, { ...ids, manageDataTx: hex("a"), now: at(2000) })).not.toBeNull();
+    expect(await markGrantRecorded(db, { ...ids, manageDataTx: hex("b"), now: at(3000) })).toBeNull();
+    expect(await activateGrant(db, { ...ids, now: at(4000) })).toMatchObject({ status: "active" });
+    expect(await activateGrant(db, { ...ids, now: at(5000) })).toBeNull();
+    expect(await endGrant(db, { ...ids, reason: "expired", from: ["recorded"], now: at(6000) })).toBeNull();
+    expect(await endGrant(db, { ...ids, reason: "expired", now: at(7000) })).toMatchObject({ status: "ended", endReason: "expired" });
     // A second ender cannot overwrite the first reason.
-    expect(await endGrant(db, { id: g.id, userId: user.id, reason: "kill_switch" })).toBeNull();
+    expect(await endGrant(db, { ...ids, reason: "kill_switch", now: at(8000) })).toBeNull();
     expect((await getGrant(db, user.id, g.id))?.endReason).toBe("expired");
   });
 
   it("recording a new grant replaces the previous recorded or active one", async () => {
     const { user } = await seedUser(db);
     const first = await draft(user.id);
-    await markGrantRecorded(db, { id: first.id, userId: user.id, manageDataTx: hex("first") });
-    await activateGrant(db, { id: first.id, userId: user.id });
+    await markGrantRecorded(db, { id: first.id, userId: user.id, manageDataTx: hex("first"), now: at(1000) });
+    expect(await activateGrant(db, { id: first.id, userId: user.id, now: at(2000) })).toMatchObject({ status: "active" });
     const second = await draft(user.id);
     const r = await markGrantRecorded(db, { id: second.id, userId: user.id, manageDataTx: hex("second"), now: at(5000) });
     expect(r?.grant).toMatchObject({ id: second.id, status: "recorded" });
@@ -115,7 +118,7 @@ describe("grant lifecycle", () => {
     expect((await getCurrentGrant(db, user.id))?.id).toBe(second.id);
 
     const third = await draft(user.id);
-    const r3 = await markGrantRecorded(db, { id: third.id, userId: user.id, manageDataTx: hex("third") });
+    const r3 = await markGrantRecorded(db, { id: third.id, userId: user.id, manageDataTx: hex("third"), now: at(6000) });
     expect(r3?.replaced.map((g) => g.id)).toEqual([second.id]);
   });
 
@@ -123,7 +126,7 @@ describe("grant lifecycle", () => {
     const { user } = await seedUser(db);
     const a = await draft(user.id);
     const b = await draft(user.id);
-    await markGrantRecorded(db, { id: b.id, userId: user.id, manageDataTx: hex("b") });
+    await markGrantRecorded(db, { id: b.id, userId: user.id, manageDataTx: hex("b"), now: at(1000) });
     expect((await getGrant(db, user.id, a.id))?.status).toBe("draft");
   });
 
@@ -183,10 +186,10 @@ describe("grant scoping and lookups", () => {
     const { user: other } = await seedUser(db);
     const g = await draft(owner.id);
     expect(await getGrant(db, other.id, g.id)).toBeNull();
-    expect(await markGrantRecorded(db, { id: g.id, userId: other.id, manageDataTx: hex("x") })).toBeNull();
-    await markGrantRecorded(db, { id: g.id, userId: owner.id, manageDataTx: hex("x") });
-    expect(await activateGrant(db, { id: g.id, userId: other.id })).toBeNull();
-    expect(await endGrant(db, { id: g.id, userId: other.id, reason: "kill_switch" })).toBeNull();
+    expect(await markGrantRecorded(db, { id: g.id, userId: other.id, manageDataTx: hex("x"), now: at(1000) })).toBeNull();
+    expect(await markGrantRecorded(db, { id: g.id, userId: owner.id, manageDataTx: hex("x"), now: at(1000) })).not.toBeNull();
+    expect(await activateGrant(db, { id: g.id, userId: other.id, now: at(2000) })).toBeNull();
+    expect(await endGrant(db, { id: g.id, userId: other.id, reason: "kill_switch", now: at(3000) })).toBeNull();
     expect((await getGrant(db, owner.id, g.id))?.status).toBe("recorded");
   });
 
@@ -196,7 +199,7 @@ describe("grant scoping and lookups", () => {
     const newer = await draft(user.id, { now: at(1000) });
     expect((await listGrants(db, user.id)).map((g) => g.id)).toEqual([newer.id, older.id]);
     expect(await getPublicGrantByHash(db, newer.rulesHash)).toBeNull();
-    await markGrantRecorded(db, { id: newer.id, userId: user.id, manageDataTx: hex("pub") });
+    await markGrantRecorded(db, { id: newer.id, userId: user.id, manageDataTx: hex("pub"), now: at(2000) });
     expect((await getPublicGrantByHash(db, newer.rulesHash.toUpperCase()))?.id).toBe(newer.id);
   });
 });
@@ -218,13 +221,13 @@ describe("listGrantsForExpiry", () => {
 
     const { user: u4 } = await seedUser(db);
     const expired = await draft(u4.id, { expiresAt: now });
-    await markGrantRecorded(db, { id: expired.id, userId: u4.id, manageDataTx: hex("ex") });
-    await activateGrant(db, { id: expired.id, userId: u4.id });
+    await markGrantRecorded(db, { id: expired.id, userId: u4.id, manageDataTx: hex("ex"), now: at(1000) });
+    expect(await activateGrant(db, { id: expired.id, userId: u4.id, now: at(2000) })).toMatchObject({ status: "active" });
 
     const { user: u5 } = await seedUser(db);
     const live = await draft(u5.id, { expiresAt: new Date(now.getTime() + 1) });
-    await markGrantRecorded(db, { id: live.id, userId: u5.id, manageDataTx: hex("live") });
-    await activateGrant(db, { id: live.id, userId: u5.id });
+    await markGrantRecorded(db, { id: live.id, userId: u5.id, manageDataTx: hex("live"), now: at(1000) });
+    expect(await activateGrant(db, { id: live.id, userId: u5.id, now: at(2000) })).toMatchObject({ status: "active" });
 
     const due = new Map((await listGrantsForExpiry(db, now)).map((c) => [c.grant.id, c.reason]));
     expect(due.get(staleDraft.id)).toBe("abandoned");
