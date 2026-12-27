@@ -8,7 +8,7 @@ On the [Auto mode](/auto) page you choose three things.
 2. **What may run without asking.** Any of pay, swap, bridge, contract call and sign.
 3. **For which assistants.** The others keep asking.
 
-Then you sign once. Behind that button four things happen:
+Then you press **Unleash pera** and sign. Behind that button four things happen:
 
 - pera writes your choices, your caps and your lists down as one document and computes its fingerprint.
 - You sign a small transaction that puts this fingerprint on your Stellar account, under the name `pera.grant`.

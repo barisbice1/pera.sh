@@ -281,7 +281,7 @@ function Setup() {
           </dl>
         )}
         <Button onClick={() => start.mutate()} disabled={!!none || start.isPending || !p} className="mt-5 h-13 w-full px-3 text-[16.5px]">
-          {start.isPending ? STEPS[at] : "Sign and lower the chain"}
+          {start.isPending ? STEPS[at] : "Unleash pera"}
         </Button>
         {start.error && <Notice className="mt-3">{words(start.error)}</Notice>}
       </Panel>
