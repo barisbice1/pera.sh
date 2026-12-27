@@ -54,7 +54,7 @@ export function Home() {
     <div className="grid gap-4 lg:h-[calc(100svh-56px)] lg:min-h-[560px] lg:grid-cols-[minmax(0,1fr)_330px] lg:gap-5 xl:grid-cols-[minmax(0,1fr)_350px]">
       <div className="flex min-h-0 min-w-0 flex-col gap-4 lg:gap-5">
         <Harbour open={open} down={down} fate={fate} onPick={(id) => go(`/approvals/${id}`)} className="h-[clamp(330px,46svh,470px)] rounded-[16px] lg:h-auto lg:min-h-0 lg:flex-[1.08]">
-          <div className="pointer-events-none absolute inset-x-0 top-0 p-5 sm:p-7">
+          <div data-words className="pointer-events-none absolute inset-x-0 top-0 p-5 sm:p-7">
             <h1 className="font-display text-[clamp(26px,min(2.5vw,5svh),42px)] leading-[1.02] font-[740] tracking-[-0.03em]">{line}</h1>
             <p className="mt-2 max-w-[30em] text-[16px] font-[530] lg:[@media(max-height:780px)]:hidden">{sub}</p>
           </div>

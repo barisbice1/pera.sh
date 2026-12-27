@@ -20,6 +20,12 @@ export function hull(a: Approval): string {
   return TOOL_NAME[a.tool].toLowerCase();
 }
 
+interface Tag {
+  id: string;
+  x: number;
+  y: number;
+}
+
 class Boats {
   private at = new Map<string, { v: Vessel; berth: number; leaving: boolean }>();
   private passing = 0;
@@ -27,7 +33,7 @@ class Boats {
 
   constructor(
     readonly stage: Stage,
-    private onMove: (id: string, x: number, y: number) => void,
+    private onMove: (tags: Tag[]) => void,
     private berths = BERTHS,
   ) {
     stage.director = (dt, t) => this.tick(dt, t);
@@ -61,6 +67,7 @@ class Boats {
   private tick(dt: number, _t: number) {
     this.passing = Math.max(0, this.passing - dt);
     this.stage.chain.target = this.down || this.passing > 0 ? 1 : 0;
+    const tags: Tag[] = [];
     for (const [id, b] of this.at) {
       if (b.leaving) {
         // hold a boat that may pass until the chain is out of its way
@@ -72,18 +79,20 @@ class Boats {
         }
       }
       const p = this.stage.project(b.v.pos.x, 2.15, b.v.pos.y);
-      this.onMove(id, p.x, b.leaving ? -999 : p.y);
+      tags.push({ id, x: p.x, y: b.leaving ? -999 : p.y });
     }
+    this.onMove(tags);
   }
 }
 
-export function Harbour({ open, down, fate, onPick, single, className, children }: { open: Approval[]; down: boolean; fate: (id: string) => "passed" | "gone"; onPick?: (id: string) => void; single?: boolean; className?: string; children?: React.ReactNode }) {
+export function Harbour({ open, down, fate, onPick, className, children }: { open: Approval[]; down: boolean; fate: (id: string) => "passed" | "gone"; onPick?: (id: string) => void; className?: string; children?: React.ReactNode }) {
   const box = useRef<HTMLDivElement>(null);
   const canvas = useRef<HTMLCanvasElement>(null);
   const tags = useRef(new Map<string, HTMLButtonElement>());
   const boats = useRef<Boats | null>(null);
   const [ready, setReady] = useState(false);
   const { theme } = useTheme();
+  const again = useRef(() => {});
   const latest = useRef({ open, fate, down });
   latest.current = { open, fate, down };
 
@@ -97,17 +106,54 @@ export function Harbour({ open, down, fate, onPick, single, className, children 
     } catch {
       return;
     }
-    const b = new Boats(stage, (id, x, y) => {
-      const t = tags.current.get(id);
-      if (t) t.style.transform = `translate3d(${x}px,${y}px,0) translate(-50%,-100%)`;
-    }, single ? [0] : el.clientWidth < 640 ? NARROW : el.clientWidth < 960 ? MIDDLE : BERTHS);
+    const half = new Map<string, number>();
+    let room = el.clientWidth;
+    let words = { right: 0, bottom: 0 };
+    const b = new Boats(stage, (all) => {
+      const shown = all.filter((t) => t.y > -900 && tags.current.has(t.id)).sort((p, q) => p.x - q.x);
+      for (const t of shown) if (!half.has(t.id)) half.set(t.id, tags.current.get(t.id)!.offsetWidth / 2);
+      // boats lie closer together than their tags are wide, so tags at one height make room for each other
+      for (let turn = 0; turn < 4; turn++) {
+        for (let i = 1; i < shown.length; i++) {
+          const p = shown[i - 1]!;
+          const q = shown[i]!;
+          const level = Math.min(1, Math.max(0, (44 - Math.abs(p.y - q.y)) / 14));
+          const over = (half.get(p.id)! + half.get(q.id)! + 8 - (q.x - p.x)) * level;
+          if (over <= 0) continue;
+          p.x -= over / 2;
+          q.x += over / 2;
+        }
+        for (const t of shown) t.x = Math.min(room - half.get(t.id)! - 10, Math.max(half.get(t.id)! + 10, t.x));
+      }
+      // and none of them covers what is written over the water
+      for (const t of shown) if (t.x - half.get(t.id)! < words.right + 8) t.y = Math.max(t.y, words.bottom + 38);
+      for (const t of all) {
+        const e = tags.current.get(t.id);
+        if (e) e.style.transform = `translate3d(${t.x}px,${t.y}px,0) translate(-50%,-100%)`;
+      }
+    }, el.clientWidth < 640 ? NARROW : el.clientWidth < 960 ? MIDDLE : BERTHS);
     boats.current = b;
     b.down = latest.current.down;
+    const measure = () => {
+      half.clear();
+      words = { right: 0, bottom: 0 };
+      const r = el.getBoundingClientRect();
+      for (const e of el.querySelectorAll("[data-words] > *")) {
+        const q = document.createRange();
+        q.selectNodeContents(e);
+        const w = q.getBoundingClientRect();
+        if (w.width) words = { right: Math.max(words.right, w.right - r.left), bottom: Math.max(words.bottom, w.bottom - r.top) };
+      }
+    };
+    again.current = measure;
+    void document.fonts.ready.then(measure);
     const layout = () => {
       const r = el.getBoundingClientRect();
+      room = r.width;
+      measure();
       const wide = r.width / r.height > 1.9;
       stage.resize(r.width, r.height);
-      Object.assign(stage.view, wide ? { x: 0, y: 4.2, z: 13, lx: 0, ly: 1.5, lz: -2, fov: 25 } : single ? { x: 0.6, y: 5.6, z: 15, lx: 0.6, ly: 0.5, lz: -2, fov: 27 } : { x: 0, y: 5.2, z: 14, lx: 0, ly: 1.7, lz: -2, fov: 32 });
+      Object.assign(stage.view, wide ? { x: 0, y: 4.2, z: 13, lx: 0, ly: 1.5, lz: -2, fov: 25 } : { x: 0, y: 5.2, z: 14, lx: 0, ly: 1.7, lz: -2, fov: 32 });
       stage.cut();
     };
     layout();
@@ -138,13 +184,14 @@ export function Harbour({ open, down, fate, onPick, single, className, children 
       stage.dispose();
       boats.current = null;
     };
-  }, [single]);
+  }, []);
 
   useEffect(() => {
     const b = boats.current;
     if (!b) return;
     b.down = down;
     b.sync(open, fate);
+    again.current();
   }, [open, down, fate]);
 
   useEffect(() => {
@@ -152,7 +199,7 @@ export function Harbour({ open, down, fate, onPick, single, className, children 
   }, [theme]);
 
   return (
-    <div ref={box} className={cn("relative isolate overflow-clip rounded-[18px] bg-aqua dark:bg-[#0a4a54]", className)}>
+    <div ref={box} className={cn("@container relative isolate overflow-clip rounded-[18px] bg-aqua dark:bg-[#0a4a54]", className)}>
       <canvas ref={canvas} aria-hidden className={cn("absolute inset-0 size-full transition-opacity duration-700", ready ? "opacity-100" : "opacity-0")} />
       {(onPick ? open.slice(0, BERTHS.length) : []).map((a) => (
         <button
@@ -166,7 +213,7 @@ export function Harbour({ open, down, fate, onPick, single, className, children 
           style={{ transform: "translate3d(-999px,-999px,0)" }}
           className="absolute top-0 left-0 rounded-[8px] bg-paper px-2.5 py-1.5 text-[13.5px] font-[620] whitespace-nowrap sm:px-3 sm:text-[14px] text-paper-ink shadow-[0_8px_20px_-10px_rgba(4,50,58,.6)] transition-colors hover:bg-paper-ink hover:text-paper"
         >
-          {a.tool === "sign" || a.tool === "write" ? TOOL_NAME[a.tool] : (<><span className="hidden sm:inline">{TOOL_NAME[a.tool]} </span>{hull(a)}</>)}
+          {a.tool === "sign" || a.tool === "write" ? TOOL_NAME[a.tool] : (<><span className="hidden @[560px]:inline">{TOOL_NAME[a.tool]} </span>{hull(a)}</>)}
         </button>
       ))}
       {children}
