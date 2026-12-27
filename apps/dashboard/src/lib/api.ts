@@ -98,8 +98,8 @@ export interface CreatedToken {
   token: string;
   name: string;
   expiresAt: string;
-  commands: { claudeCode: { http: string; stdio: string }; hermes: unknown; generic: unknown };
-  tryPrompt: string;
+  commands: { mcpUrl: string };
+  tryPrompt: string | null;
 }
 
 export interface Me {
