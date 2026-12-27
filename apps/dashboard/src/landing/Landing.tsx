@@ -2,17 +2,18 @@ import { ArrowDown } from "@phosphor-icons/react";
 import Lenis from "lenis";
 import { AnimatePresence, motion, useScroll, useTransform, type MotionValue } from "motion/react";
 import { useEffect, useRef, useState, type ReactNode, type RefObject } from "react";
-import { useNavigate } from "react-router-dom";
+import { Link, useNavigate } from "react-router-dom";
 
 import { AgentLogo } from "@/brand/agents";
 import { useTheme } from "@/lib/theme";
+import { TESTS_URL } from "@/lib/links";
 import { cn } from "@/lib/utils";
 import { loadDisplayFont } from "@/scene/sign";
 import { Stage } from "@/scene/stage";
 import { BoatButton } from "@/ui/BoatButton";
 import { Button } from "@/ui/Button";
 
-import { LINES, NEVER, REPO_URL, REPORT_URL, REQUESTS, TOOLS } from "./copy";
+import { LINES, NEVER, REQUESTS, TOOLS } from "./copy";
 import { Nav } from "./Nav";
 import { ACTS, Story } from "./story";
 import { Stream } from "./Stream";
@@ -249,7 +250,7 @@ function Slip({ story }: { story: RefObject<Story | null> }) {
     <div className="order-1 w-full md:order-2 md:w-[410px] md:min-w-0 short:w-[430px] short:shrink-0" aria-live="polite">
       <AnimatePresence mode="popLayout" initial={false}>
         {phase !== "arriving" && (
-          <motion.div key={r.title} initial={{ opacity: 0, y: 26, rotateX: -24 }} animate={{ opacity: 1, y: 0, rotateX: 0 }} exit={{ opacity: 0, y: -18 }} transition={soft} style={{ transformPerspective: 900, transformOrigin: "50% 0%" }} className="rounded-[4px] bg-paper p-4 text-paper-ink sm:p-5 short:grid short:grid-cols-[1fr_auto] short:items-center short:gap-x-4 short:px-4 short:py-2.5 shadow-[0_18px_40px_-18px_rgba(4,50,58,.55)]">
+          <motion.div key={r.title} initial={{ opacity: 0, y: 26, rotateX: -24 }} animate={{ opacity: 1, y: 0, rotateX: 0 }} exit={{ opacity: 0, y: -18 }} transition={soft} style={{ transformPerspective: 900, transformOrigin: "50% 0%" }} className="rounded-[20px] bg-paper p-4 text-paper-ink sm:p-5 short:grid short:grid-cols-[1fr_auto] short:items-center short:gap-x-4 short:px-4 short:py-2.5 shadow-[0_18px_40px_-18px_rgba(4,50,58,.55)]">
             <p className="flex items-center gap-2 text-[14px] font-[560] text-paper-2">
               <AgentLogo name={r.agent} className="size-[18px] text-paper-ink" />
               {phase === "refused" ? `${r.agent} tried to` : `${r.agent} asks to`}
@@ -265,7 +266,7 @@ function Slip({ story }: { story: RefObject<Story | null> }) {
                     <button
                       type="button"
                       onClick={() => story.current?.reject()}
-                      className="h-11 rounded-[9px] border border-paper-line short:h-10 text-[15px] font-[620] transition-colors hover:border-paper-ink"
+                      className="h-11 rounded-[12px] border border-paper-line short:h-10 text-[15px] font-[620] transition-colors hover:border-paper-ink"
                     >
                       Reject
                     </button>
@@ -274,7 +275,7 @@ function Slip({ story }: { story: RefObject<Story | null> }) {
                       onPointerEnter={() => story.current?.lean(true)}
                       onPointerLeave={() => story.current?.lean(false)}
                       onClick={() => story.current?.approve()}
-                      className="h-11 rounded-[9px] bg-[#0a6670] short:h-10 text-[15px] font-[620] text-white transition-colors hover:bg-[#085058]"
+                      className="h-11 rounded-[12px] bg-[#0a6670] short:h-10 text-[15px] font-[620] text-white transition-colors hover:bg-[#085058]"
                     >
                       Approve
                     </button>
@@ -329,8 +330,8 @@ function Read({ p, card }: { p: MotionValue<number>; card: RefObject<HTMLDivElem
             <p className="font-[600]">{r.rule}</p>
           </div>
           <div className="mt-auto grid grid-cols-2 gap-[2.4cqw] text-[4.2cqw] font-[640]">
-            <span className="grid h-[12cqw] place-items-center rounded-[2.4cqw] border border-paper-ink/20">Reject</span>
-            <span className="grid h-[12cqw] place-items-center rounded-[2.4cqw] bg-[#0a6670] text-white">Approve</span>
+            <span className="grid h-[12cqw] place-items-center rounded-[3.2cqw] border border-paper-ink/20">Reject</span>
+            <span className="grid h-[12cqw] place-items-center rounded-[3.2cqw] bg-[#0a6670] text-white">Approve</span>
           </div>
         </div>
       </div>
@@ -419,8 +420,8 @@ function Never({ p }: { p: MotionValue<number> }) {
             </p>
           ))}
         </div>
-        <a href={REPORT_URL} target="_blank" rel="noreferrer" className="w-fit shrink-0 text-[16px] font-[600] underline decoration-1 underline-offset-4 hover:decoration-2">
-          Read the test report
+        <a href={TESTS_URL} target="_blank" rel="noreferrer" className="w-fit shrink-0 text-[16px] font-[600] underline decoration-1 underline-offset-4 hover:decoration-2">
+          Read the tests
         </a>
       </div>
     </Shown>
@@ -445,6 +446,11 @@ function Horn({ p, labels }: { p: MotionValue<number>; labels: RefObject<HTMLDiv
           <span className="!-translate-x-1/2 !-translate-y-[190%] text-[15px] font-[680] sm:!translate-x-4 sm:!-translate-y-[180%] sm:text-[18px] short:!-translate-x-[75%] short:text-[15px]">The chain</span>
         </p>
       </div>
+      <Shown p={p} from={0.26} to={0.95} className="pointer-events-auto absolute right-5 bottom-1.5 sm:right-8 sm:bottom-3">
+        <a href="https://www.openstreetmap.org/copyright" target="_blank" rel="noreferrer" className="text-[11.5px] font-[560] underline-offset-2 hover:underline">
+          © OpenStreetMap
+        </a>
+      </Shown>
       <Shown p={p} from={0.36} to={0.95} className="absolute inset-x-5 bottom-7 sm:inset-x-8 wide:inset-x-auto wide:top-1/2 wide:right-[5vw] wide:bottom-auto wide:w-[min(34vw,500px)] wide:-translate-y-1/2 short:top-[57%] short:right-8 short:w-[38vw]">
         <div aria-hidden className="map-haze absolute -inset-x-[16%] -inset-y-[24%] -z-10" />
         <h2 className="font-display text-[clamp(30px,4vw,62px)] leading-[1] font-[740] tracking-[-0.03em] short:text-[25px]">The chain is real.</h2>
@@ -460,50 +466,24 @@ function Horn({ p, labels }: { p: MotionValue<number>; labels: RefObject<HTMLDiv
 function Begin({ p, onOpen }: { p: MotionValue<number>; onOpen: () => void }) {
   const opacity = useTransform(p, [0.36, 0.6], [0, 1]);
   const y = useTransform(p, [0.36, 0.66], [40, 0]);
+  const rise = useTransform(p, [0.4, 0.74], [120, 0]);
   const visibility = useTransform(opacity, (o) => (o < 0.01 ? "hidden" : "visible"));
-  const steps: ReactNode[] = [
-    "Sign in with your email. The wallet is yours, and you can take its key out whenever you like.",
-    <>
-      Name your assistant and give it one line. <span className="short:hidden [@media(max-height:700px)]:hidden">In Claude Code it looks like this:</span>
-      <code className="mt-1.5 block short:hidden [@media(max-height:700px)]:hidden font-mono text-[0.8em] leading-[1.5] font-[500] break-words">claude mcp add --transport http pera &lt;url&gt; --header "Authorization: Bearer pat_…"</code>
-    </>,
-    "Ask it to buy something. Then watch the chain.",
-  ];
   return (
-    <motion.div style={{ opacity, y, visibility }} className="pointer-events-auto flex h-full flex-col px-5 pt-24 pb-6 max-sm:[@media(max-height:700px)]:pt-[76px] max-sm:[@media(max-height:700px)]:pb-3 sm:px-8 sm:pt-28 short:pt-[66px] short:pb-3">
-      <div className="flex flex-col gap-6 wide:flex-row wide:items-start wide:justify-between wide:gap-16">
-        <div>
-          <h2 className="max-w-[9em] font-display text-[clamp(34px,5.2vw,84px)] leading-[0.96] font-[760] tracking-[-0.035em] short:text-[31px]">Take your end of the chain.</h2>
-          <BoatButton size="lg" href="/home" onClick={(e) => (e.preventDefault(), onOpen())} className="mt-6 sm:mt-8 short:mt-3">
+    <motion.div style={{ opacity, visibility }} className="pointer-events-auto flex h-full flex-col px-5 pt-24 pb-5 max-sm:[@media(max-height:700px)]:pt-[76px] max-sm:[@media(max-height:700px)]:pb-3 sm:px-8 sm:pt-28 sm:pb-7 short:pt-[62px] short:pb-3">
+      <motion.div data-open-from style={{ y }}>
+        <h2 className="max-w-[9em] font-display text-[clamp(34px,5.2vw,84px)] leading-[0.96] font-[760] tracking-[-0.035em] short:max-w-none short:text-[29px]">Take your end of the chain.</h2>
+        <div className="mt-6 flex flex-wrap items-center gap-x-6 gap-y-3 sm:mt-8 short:mt-3">
+          <BoatButton size="lg" href="/home" onClick={(e) => (e.preventDefault(), onOpen())}>
             Open pera
           </BoatButton>
+          <Link to="/docs" className="text-[17px] font-[640] underline decoration-[1.5px] underline-offset-[5px] hover:decoration-[3px]">
+            Read the docs
+          </Link>
         </div>
-        <ol className="grid max-w-[27em] gap-3 text-[16px] leading-[1.45] font-[520] sm:gap-4 sm:text-[18px] wide:mt-3 short:mt-0 short:max-w-[50vw] short:gap-1.5 short:text-[14px] short:leading-[1.35]">
-          {steps.map((s, i) => (
-            <li key={i} className="flex gap-4">
-              <span className="font-display font-[740]">{i + 1}</span>
-              <div className="min-w-0 text-pretty">{s}</div>
-            </li>
-          ))}
-        </ol>
-      </div>
-      <footer className="mt-auto flex flex-wrap items-end justify-between gap-x-8 gap-y-3 text-[14px] font-[530] max-sm:[@media(max-height:700px)]:gap-y-1.5 max-sm:[@media(max-height:700px)]:text-[12px] short:flex-nowrap short:gap-y-1 short:text-[11.5px]">
-        <p className="max-w-[32em] text-pretty">pera runs on the Stellar testnet and moves no real money. On Stellar, caps are kept by pera's own policy, not by the network.</p>
-        <p className="flex flex-wrap gap-x-5 gap-y-1">
-          <a href={REPO_URL} target="_blank" rel="noreferrer" className="underline-offset-4 hover:underline">
-            Source
-          </a>
-          <a href={REPORT_URL} target="_blank" rel="noreferrer" className="underline-offset-4 hover:underline">
-            Test report
-          </a>
-          <a href="https://www.openstreetmap.org/copyright" target="_blank" rel="noreferrer" className="underline-offset-4 hover:underline">
-            Coastline © OpenStreetMap contributors
-          </a>
-          <a href="https://github.com/tilezen/joerd/blob/master/docs/attribution.md" target="_blank" rel="noreferrer" className="underline-offset-4 hover:underline">
-            Heights: EU-DEM (Copernicus), SRTM (USGS)
-          </a>
-        </p>
-      </footer>
+      </motion.div>
+      <motion.div data-open-to style={{ y: rise }} className="mt-auto">
+        <p className="text-[14.5px] font-[530] text-pretty max-sm:text-[13.5px] short:text-[12px]">pera runs on the Stellar testnet and moves no real money. On Stellar, caps are kept by pera's own policy, not by the network.</p>
+      </motion.div>
     </motion.div>
   );
 }

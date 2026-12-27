@@ -97,6 +97,3 @@ export const NEVER = [
   { hull: "merge", agent: "Claude Code", line: "hand over your account", why: "Closing it or changing who signs is refused whatever the reason." },
   { hull: "peera", agent: "Codex", line: "pay a look-alike website", why: "Names must match your list letter for letter." },
 ];
-
-export const REPORT_URL = "https://barisbice1.github.io/pera.sh/";
-export const REPO_URL = "https://github.com/barisbice1/pera.sh";
