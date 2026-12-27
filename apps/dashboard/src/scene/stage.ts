@@ -39,7 +39,7 @@ export class Stage {
   readonly chain = new Chain(this.tile);
   readonly drops = new Drops();
   readonly ripples: Ripples;
-  readonly land = new Land();
+  readonly land = new Land(this.chain.material);
   readonly vessels: Vessel[] = [];
   readonly sun = new THREE.Vector3(-0.44, 0.76, -0.5).normalize();
   /** Where the camera is being asked to be. */
@@ -341,7 +341,6 @@ export class Stage {
     this.signMat.opacity = this.words.above;
     if (this.sign) this.sign.visible = this.words.above > 0.002;
     this.land.group.visible = m > 0.002;
-    if (this.land.group.visible) this.land.setNight(this.night);
     this.renderer.shadowMap.needsUpdate = false;
 
     this.key.castShadow = true;
