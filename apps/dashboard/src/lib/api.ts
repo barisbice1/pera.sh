@@ -58,7 +58,7 @@ export interface Operation {
   mode: "ask" | "auto" | null;
   status: string;
   createdAt: string;
-  txHashes: string[];
+  txHashes: Array<{ hash: string; kind: string; status: string; network: string; explorer: string }>;
   result: { status?: string; ruleText?: string; explorer?: string[]; error?: { message?: string } } | null;
 }
 

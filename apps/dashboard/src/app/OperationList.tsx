@@ -1,5 +1,4 @@
 import { ArrowUpRight, ArrowUUpLeft, ArrowsLeftRight, CaretLeft, CaretRight, Check, CircleNotch, CurrencyCircleDollar, Hourglass, Path, PenNib, TerminalWindow, WarningCircle, Waves, X, type Icon } from "@phosphor-icons/react";
-import { stellarTxUrl } from "@pera/core/explorer";
 import { useEffect, useState, type CSSProperties } from "react";
 import { Link } from "react-router-dom";
 
@@ -44,7 +43,8 @@ function useRows(items: Operation[]) {
       Sign: sign(o),
       title: (card ?? answered?.find((a) => a.operationId === o.id))?.card.title ?? TOOL_NAME[o.tool],
       why: denied ? ruleWords(o.rule, o.result?.ruleText) : o.status === "failed" ? o.result?.error?.message : undefined,
-      tx: o.txHashes[o.txHashes.length - 1],
+      // the last one is where it ended: for a bridge that is on Base
+      tx: o.txHashes[o.txHashes.length - 1]?.explorer,
     };
   });
 }
@@ -146,7 +146,7 @@ export function OperationRows({ p, empty, wide }: { p: Pages; empty: string; wid
                 <div className="col-start-2 flex gap-x-4 text-[14.5px] leading-snug text-ink-3 md:col-start-auto md:block md:text-right">
                   <p title={`${day(r.o.createdAt)}, ${clock(r.o.createdAt)}`}>{ago(r.o.createdAt)}</p>
                   {r.tx && (
-                    <a href={stellarTxUrl(r.tx)} target="_blank" rel="noreferrer" aria-label="See the transaction on Stellar Expert" className="inline-flex items-center gap-0.5 text-ink-2 underline-offset-4 hover:text-ink hover:underline">
+                    <a href={r.tx} target="_blank" rel="noreferrer" aria-label="See the transaction on chain" className="inline-flex items-center gap-0.5 text-ink-2 underline-offset-4 hover:text-ink hover:underline">
                       On chain <ArrowUpRight className="size-3.5" />
                     </a>
                   )}
