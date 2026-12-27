@@ -1,5 +1,10 @@
 // What happens on the water while you scroll. The camera follows one list of shots, so
 // nothing on this page ever cuts: every section starts where the one before it ended.
+//
+// Two kinds of things move here. What belongs to the scroll (the sheet, the five tools, the
+// chart) is a pure function of `s`, so scrolling back runs it backwards and ends in the same
+// picture. What lives on its own clock (the boats that pass, the ones that are turned back)
+// has its own crew, and starts from nothing every time its act comes into view.
 import * as THREE from "three";
 
 import { markOf } from "@/brand/agents";
@@ -92,6 +97,8 @@ function toView(s: Shot, v: View) {
 
 /** What is printed on a boat: the request on the hull, and on the sail who sent it. */
 const slipFor = (o: { hull: string; agent: string }): Slip => ({ title: o.hull, lines: [o.agent], mark: markOf(o.agent) });
+/** From here on the hero is behind you. */
+const AWAY = 0.42;
 const FACING = new THREE.Quaternion().setFromAxisAngle(new THREE.Vector3(1, 0, 0), -Math.PI / 2);
 
 export interface CardRect {
@@ -109,12 +116,20 @@ export class Story {
   private at: Array<{ top: number; len: number }> = [];
   private s = 0;
   private portrait = 0;
+  /** the boat of the hero, which opens into the sheet */
   private demo: Vessel;
+  /** the five tools, each lying over its own column */
+  private tools: Vessel[] = [];
+  /** boats that come and go by themselves */
   private crew: Vessel[] = [];
+  /** the one that is yours, at the end */
+  private mine: Vessel;
   private since = 0;
   private words = new Map<string, Words>();
   private wordsNow = "";
   private tall: boolean | null = null;
+  /** the open water of the last act, between the button and the steps: middle, width, length */
+  private open = { z: 13, w: 11, l: 5 };
   /** a phone on its side: wide, with hardly any height */
   private low = false;
   baseNight = 0;
@@ -131,11 +146,14 @@ export class Story {
     const r = REQUESTS[0]!;
     this.demo = stage.addVessel(slipFor(r));
     this.demo.scale = 1.15;
-    for (const t of TOOLS) {
-      const v = stage.addVessel(slipFor(t));
+    const hidden = (slip: Slip) => {
+      const v = stage.addVessel(slip);
       v.visible = false;
-      this.crew.push(v);
-    }
+      return v;
+    };
+    this.tools = TOOLS.map((t) => hidden(slipFor(t)));
+    this.crew = TOOLS.map((t) => hidden(slipFor(t)));
+    this.mine = hidden({ title: "yours", lines: ["pera"] });
     this.demo.place(WAIT.x - 4, -17, 0.4);
     this.arrive();
     stage.addLand(window.innerWidth < 700);
@@ -172,12 +190,35 @@ export class Story {
     this.portrait = clamp((1.5 - aspect) / (1.5 - 0.5));
     const tall = aspect < 0.85;
     this.low = vh <= 540 && aspect >= 1.5;
+    this.clearing(aspect);
     if (tall !== this.tall) {
       this.tall = tall;
       this.words.clear();
       this.stage.setWords(tall ? ["Nothing", "passes"] : ["Nothing passes"], ["without you."]);
       this.wordsNow = "hero";
     }
+  }
+
+  /** The last word lies in whatever water the page leaves free, so ask the page how much that is. */
+  private clearing(aspect: number) {
+    const from = document.querySelector<HTMLElement>("[data-open-from]");
+    const to = document.querySelector<HTMLElement>("[data-open-to]");
+    const h = (from?.offsetParent as HTMLElement | null)?.offsetHeight;
+    if (!from || !to || !h) return;
+    const [, wide, tall] = SHOTS[SHOTS.length - 1]!;
+    const sh = lerpShot(wide, tall, this.portrait);
+    const pitch = (sh.pitch * Math.PI) / 180;
+    const half = Math.tan((sh.fov * Math.PI) / 360);
+    const up = sh.y + sh.d * Math.sin(pitch);
+    const back = sh.z + sh.d * Math.cos(pitch);
+    /** where the water is, seen at this height of the window */
+    const at = (y: number) => back - up / Math.tan(pitch + Math.atan((y / h - 0.5) * 2 * half));
+    const pad = Math.min(24, h * 0.02);
+    const far = at(from.offsetTop + from.offsetHeight + pad);
+    const near = at(to.offsetTop - pad);
+    const z = (far + near) / 2;
+    const w = 2 * Math.hypot(up, back - z) * half * aspect;
+    this.open = { z, w, l: near - far };
   }
 
   jump() {
@@ -229,8 +270,13 @@ export class Story {
     if (ui.get().phase !== "waiting") return;
     ui.set({ phase: "rejected" });
     this.since = 0;
+    this.turnAway();
+  }
+
+  /** Off along the chain and out of the picture, clear of the letters behind it. */
+  private turnAway() {
     this.demo.restHeading = null;
-    this.demo.sailTo(6, -30, 2.4);
+    this.demo.sailTo(-this.edge(-4.4) - 5, -4.4, 3);
   }
 
   lean(on: boolean) {
@@ -246,9 +292,8 @@ export class Story {
     ui.set({ pulled: true });
   }
 
-  private next(skipRefused = false) {
-    let n = (ui.get().request + 1) % REQUESTS.length;
-    if (skipRefused && REQUESTS[n]!.refused) n = (n + 1) % REQUESTS.length;
+  private next() {
+    const n = (ui.get().request + 1) % REQUESTS.length;
     const r = REQUESTS[n]!;
     ui.set({ request: n, phase: "arriving" });
     this.demo.boat.reprint(slipFor(r));
@@ -256,30 +301,23 @@ export class Story {
     this.arrive();
   }
 
+  /** In through the letters without stopping, up to the chain. */
   private arrive() {
     this.since = 0;
-    const r = REQUESTS[ui.get().request]!;
     this.demo.restHeading = WAIT.heading;
-    if (r.refused) this.demo.sailTo(2.4, -8.5, 2.6);
-    else this.demo.sailTo(WAIT.x, WAIT.z, 3);
+    this.demo.sailTo(WAIT.x, WAIT.z, 3);
   }
 
-  private play(dt: number, s: number) {
+  private play(dt: number) {
     const phase = ui.get().phase;
     const r = REQUESTS[ui.get().request]!;
     this.since += dt;
-    const away = s > 0.3; // the page has moved on: only waiting boats matter now
     if (phase === "arriving") {
-      if (r.refused && (away || this.demo.pos.y > -9.2)) {
-        if (away) return this.next(true);
-        ui.set({ phase: "refused" });
+      if (this.demo.pos.distanceTo(this.demo.goal) < 0.9) {
+        ui.set({ phase: r.refused ? "refused" : "waiting" });
         this.since = 0;
-        this.demo.restHeading = null;
-        this.demo.sailTo(-9, -30, 2.4);
-      } else if (this.demo.pos.distanceTo(this.demo.goal) < 0.9) {
-        ui.set({ phase: "waiting" });
-        this.since = 0;
-      } else if (away) this.demo.sailTo(WAIT.x, WAIT.z, 7);
+        this.stage.chain.push(WAIT.x, 0.008);
+      }
     } else if (phase === "opening") {
       if (this.since > 0.55 && this.demo.goal.y < 0) {
         this.demo.restHeading = null;
@@ -287,10 +325,36 @@ export class Story {
       }
       if (this.demo.pos.y > 1.2) ui.set({ phase: "passed" });
     } else if (phase === "passed") {
-      if (this.demo.pos.y > 14 || (away && this.demo.pos.y > 9)) this.next(away);
-    } else if (phase === "rejected" || phase === "refused") {
-      if (this.since > (phase === "refused" ? 6 : 3.4) || away) this.next(away);
+      if (this.demo.pos.y > 14) this.next();
+    } else if (phase === "refused") {
+      if (this.since > 2.2 && this.demo.restHeading !== null) this.turnAway();
+      if (this.since > 7) this.next();
+    } else if (phase === "rejected") {
+      if (this.since > 4.2) this.next();
     }
+  }
+
+  /** The page has moved on to the sheet: whatever was going on in the hero, one boat waits at the chain. */
+  private hold(s: number) {
+    const { phase, request } = ui.get();
+    const v = this.demo;
+    if (phase !== "waiting") {
+      let n = request;
+      while (REQUESTS[n]!.refused) n = (n + 1) % REQUESTS.length;
+      if (n !== request) v.boat.reprint(slipFor(REQUESTS[n]!));
+      ui.set({ phase: "waiting", request: n });
+      if (this.hidden(v)) v.place(WAIT.x - 1.4, -9, 0.3);
+    }
+    if (s < 1.86) {
+      // once it is a sheet in the air, where the boat was no longer matters
+      if (v.open > 0.97) v.place(WAIT.x, WAIT.z, WAIT.heading);
+      v.restHeading = WAIT.heading;
+      v.sailTo(WAIT.x, WAIT.z, 7);
+      return;
+    }
+    // signed: over the chain and on toward you
+    const g = span(s, 1.9, 2.3);
+    v.tow(mix(WAIT.x, -0.7, g), mix(WAIT.z, 17, g), mix(WAIT.heading, -0.12, span(s, 1.86, 2.04)));
   }
 
   // ---------------------------------------------------------------------------------------
@@ -342,50 +406,54 @@ export class Story {
     const up = 1 - span(s, 0.08, 0.5);
     st.words.above = up;
     const tallHero = this.tall;
-    this.play(dt, s);
+    if (s > AWAY) this.hold(s);
+    else this.play(dt);
 
     // the sheet ----------------------------------------------------------------------------
     const phase = ui.get().phase;
     const open = span(s, 0.62, 1.14) * (1 - span(s, 1.76, 1.92));
-    const canOpen = phase === "waiting" && this.demo.pos.distanceTo(this.demo.goal) < 1.2;
-    this.demo.open = canOpen ? open : Math.max(0, this.demo.open - dt * 2);
+    this.demo.open = open;
     this.demo.sheetAt.set(mix(1.05, 1.15, P), mix(2.35, 5.0, P), WAIT.z);
     if (act === 1) ui.set({ line: clamp(Math.floor(((p - 0.2) / 0.54) * 4), 0, 3) });
     // the open sheet faces the visitor squarely, so the page can write on it
     this.demo.sheetQuat.copy(st.camera.quaternion).multiply(FACING);
-    this.ink = canOpen ? span(s, 1.1, 1.2) * (1 - span(s, 1.7, 1.78)) : 0;
+    this.ink = span(s, 1.1, 1.2) * (1 - span(s, 1.7, 1.78));
 
     // the chain ----------------------------------------------------------------------------
     let chain = this.hint;
     if (phase === "opening" || (phase === "passed" && this.demo.pos.y < 3.4)) chain = 1;
+    // it was in front of the chain when the page moved on, and has to come back over it
+    if (s > AWAY && s < 1 && this.demo.pos.y > -1.6) chain = 1;
     if (s > 1.86 && s < 2.5) chain = 1;
-    if (s > 1.86 && phase === "waiting" && s < 2.05) this.approve();
 
     // the five tools: each boat lies over its own column of the page -------------------------
-    if (s > 1.95 && s < 2.93 && this.berths.length) {
-      const on = ui.get().tool;
-      if (s > 2.0) st.words.below = 0;
-      this.crew.forEach((v, j) => {
-        const b = this.berths[j]!;
-        const at = st.under(b.x, b.y);
-        if (!at) return;
-        const { x, z } = at;
-        const size = Math.min(b.w * 0.8, b.h * 1.35) / st.zoomAt(x, 0, z) / 3.05;
-        if (!v.visible) {
-          v.visible = true;
-          // the camera may still be on its way here, and then this point means nothing yet
-          const side = this.edge(ROW);
-          v.place(clamp(x, -side, side) * 1.15, ROW - 11 - (j % 3) * 1.2, 0);
-        }
-        v.scale += (size * (on === j ? 1.12 : 1) - v.scale) * (1 - Math.exp(-dt * 6));
-        if (on === j && this.touched !== j) v.nudge(0.9);
-        // broadside to the visitor wherever it lies, so the print on the hull can be read
-        v.restHeading = -1.4 - Math.atan2(x, 17) + [0, 0.12, -0.06, 0.1, -0.02][j]! + (on === j ? 0.35 : 0);
-        v.press = 0.62;
-        v.sailTo(x, z + Math.sin(t * 0.5 + j * 1.7) * 0.12, 10);
-      });
-      this.touched = on;
-    } else if (this.crew[0]!.press < 0.9) this.crew.forEach((v) => (v.press = 0.95));
+    const on = ui.get().tool;
+    this.tools.forEach((v, j) => {
+      const b = this.berths[j];
+      const here = span(s, 1.94 + j * 0.02, 2.2 + j * 0.02);
+      const gone = span(s, 2.86, 3.1);
+      const at = b && here > 0 && gone < 1 ? st.under(b.x, b.y) : null;
+      // the camera may still be on its way, and then the point under a column means nothing yet
+      if (!b || !at || Math.abs(at.z - ROW) > 16) {
+        v.visible = false;
+        return;
+      }
+      const size = Math.min(b.w * 0.8, b.h * 1.35) / st.zoomAt(at.x, 0, at.z) / 3.05;
+      const x = at.x * (1 + 0.25 * (1 - here));
+      const z = at.z - (1 - here) * 13 - gone * 17 + Math.sin(t * 0.5 + j * 1.7) * 0.12;
+      // broadside to the visitor wherever it lies, so the print on the hull can be read
+      const h = -1.4 - Math.atan2(at.x, 17) + [0, 0.12, -0.06, 0.1, -0.02][j]! + (on === j ? 0.35 : 0);
+      const want = size * (on === j ? 1.12 : 1) * Math.min(1, here * 2.5) * (1 - gone);
+      if (!v.visible) {
+        v.visible = true;
+        v.place(x, z, h);
+        v.scale = want;
+      }
+      v.scale += (want - v.scale) * (1 - Math.exp(-dt * 9));
+      if (on === j && this.touched !== j) v.nudge(0.9);
+      v.tow(x, z, h);
+    });
+    this.touched = on;
 
     // the tide -----------------------------------------------------------------------------
     if (s >= 2.93 && s < 4.0) {
@@ -405,60 +473,61 @@ export class Story {
       // in from the sides, close to the chain: further out they would sail under the words
       const lanes = this.tall ? [-1.7, 1.5] : [-4.2, 0.2, 2.6, -2.2, 4.8];
       const side = this.edge(-2) + 2.6;
+      const size = mix(1.1, 0.95, P);
       this.crew.forEach((v, j) => {
         const lane = lanes[j];
-        // whatever lay further out turns away; it comes round again from the side
-        if (v.visible && v.pos.y < -5.5 && !this.hidden(v)) {
-          v.sailTo(v.pos.x * 1.15, -48, 11);
+        const mine = this.slipOf[j] === -1;
+        // one that was turned back a moment ago leaves by the side it is on
+        if (v.visible && (lane === undefined || !mine || v.pos.y < -5.5)) {
+          v.restHeading = null;
+          v.sailTo((v.pos.x < 0 ? -1 : 1) * (side + 6), Math.min(v.pos.y, -4), 8);
+          if (this.hidden(v)) v.visible = false;
           return;
         }
-        if (lane === undefined) {
-          v.visible = false;
-          return;
-        }
-        if (!v.visible || v.pos.y > 13 || v.pos.y < -5.5) {
+        if (lane === undefined || s < 3) return;
+        if (!v.visible || v.pos.y > 13) {
           v.visible = true;
-          v.scale = mix(1.1, 0.95, P);
+          v.scale = size;
+          this.print(j, -1);
           const e = lane < 0 ? -1 : 1;
           // the ones with the furthest to go sail in front
           v.place(e * (side + (this.tall ? j * 2 : [1, 0, 1, 0, 2][j]! * 3.6)), -2.2, -e * 1.5);
         }
-        v.scale += (mix(1.1, 0.95, P) - v.scale) * (1 - Math.exp(-dt * 3));
+        v.scale += (size - v.scale) * (1 - Math.exp(-dt * 3));
         v.restHeading = 0.5 - j * 0.3;
         const inside = v.pos.y > 0.4;
         const lined = Math.abs(v.pos.x - lane) < 0.9;
         if ((down && lined) || inside) v.sailTo(lane * (this.tall ? 0.95 : 0.55), 15, 2.9);
         else v.sailTo(lane, -1.9 - (this.tall ? 0 : (j % 3) * 0.35), 3.8);
       });
-    } else if (s < 2.95 || s >= 4) {
-      if (ui.get().pulled && (s < 2.9 || s > 4.1)) ui.set({ pulled: false });
-    }
+    } else if (ui.get().pulled && (s < 2.9 || s > 4.1)) ui.set({ pulled: false });
+    if (s < 2.93) this.crew.forEach((v) => (v.visible = false));
 
     // the refusals: boats keep coming on their own clock and the chain keeps turning them back --
     if (s >= 4 && s < 5) {
       st.words.below = 0;
       this.haunt(dt);
-    } else if (s < 3.9 && this.slipOf[0] !== -1) {
-      this.slipOf.fill(-1);
-      this.crew.forEach((v, j) => v.boat.reprint(slipFor(TOOLS[j]!)));
     }
 
     // the harbour, seen from above ----------------------------------------------------------
     if (s >= 4.95 && s < 6.2) {
-      // ours goes under, so that the real one can come up between its two towers
-      chain = 1;
+      chain = 0;
       st.words.below = 0;
       this.haunting = false;
-      // a few boats wait outside, as they would have; they move there while nobody can tell
-      const there = st.map > 0.5;
+      // the boats at the chain are lost sight of on the way up; from high above, others lie outside
+      const near = 1 - span(st.map, 0.08, 0.3);
+      const high = span(st.map, 0.5, 0.85);
       this.crew.forEach((v, j) => {
-        if (!there) return;
-        const [x, z, h] = OUTSIDE[j]!;
-        v.visible = true;
-        v.scale = [2.2, 1.8, 2.4, 1.7, 2][j]!;
-        if (Math.hypot(v.pos.x - x, v.pos.y - z) > 6) v.place(x, z, h);
-        v.restHeading = h;
-        v.sailTo(x + Math.sin(t * 0.2 + j * 2) * 0.8, z + Math.cos(t * 0.17 + j) * 0.8, 0.5);
+        if (high > 0) {
+          const [x, z, h] = OUTSIDE[j]!;
+          if (!v.visible || !v.towed) v.place(x, z, h);
+          v.visible = true;
+          v.scale = [2.2, 1.8, 2.4, 1.7, 2][j]! * high;
+          v.tow(x + Math.sin(t * 0.2 + j * 2) * 0.8, z + Math.cos(t * 0.17 + j) * 0.8, h);
+        } else if (v.visible) {
+          if (v.towed || s > 6 || near < 0.02) v.visible = false;
+          else v.scale = Math.min(v.scale, 1.25 * near);
+        }
       });
     }
     if (this.onHorn) {
@@ -479,29 +548,21 @@ export class Story {
       this.haunting = false;
       this.setWords("pera", ["pera"]);
       st.words.below = span(s, 6.35, 6.6);
-      if (this.low) st.placeBelow(0, 14.1, 8, 1.3);
-      else st.placeBelow(0, mix(12.6, 14.6, P), mix(9.5, 5.2, P), 1.35);
+      st.fitBelow(this.open.z, this.open.w * mix(0.74, 0.88, P), this.open.l);
       chain = 0;
-      this.crew.forEach((v, j) => {
-        if (j) {
-          if (st.map < 0.5) v.visible = false;
-          return;
-        }
-        v.visible = true;
-        if (this.slipOf[0] !== 99) {
-          this.slipOf[0] = 99;
-          v.boat.reprint({ title: "yours", lines: ["pera"] });
-        }
-        if (st.map < 0.5) v.scale = mix(1.1, 0.72, P);
-        if (v.pos.y < 2) {
-          if (st.map > 0.5) return;
-          v.place(3, 14, 1);
-        }
-        const a = t * 0.16;
-        // on a phone it stays on the word: the small print is right below
-        v.sailTo(mix(0, 0.5, P) + Math.sin(a) * mix(5.4, 0.9, P), mix(16.1, 14.9, P) + Math.cos(a) * mix(0.9, 0.2, P), 1.1);
-      });
+      this.crew.forEach((v) => (v.visible = false));
     }
+    const home = span(s, 6.32, 6.62);
+    if (home > 0) {
+      const a = t * 0.16;
+      const x = Math.sin(a) * this.open.w * mix(0.35, 0.3, P);
+      const z = this.open.z + this.open.l * (0.12 + Math.cos(a) * 0.14);
+      if (!this.mine.visible) this.mine.place(x, z, a + Math.PI / 2);
+      this.mine.scale = Math.min(mix(1, 0.72, P), this.open.l * 0.24) * home;
+      this.mine.restHeading = null;
+      this.mine.sailTo(x, z, 1.1);
+    }
+    this.mine.visible = home > 0;
 
     // hero words under water
     if (s < 1.9) {
@@ -510,15 +571,10 @@ export class Story {
         this.wordsNow = "hero";
       }
       st.words.below = up;
-      this.crew.forEach((v) => {
-        if (!v.visible) return;
-        if (s < 1.3 || this.hidden(v)) v.visible = false;
-        else v.sailTo(v.pos.x * 1.2, -44, 7);
-      });
       if (tallHero) st.placeWords({ z: -5.5, width: 6.4, lean: 0.98, stretch: 1.52 }, { z: 2.05, width: 4.75, stretch: 1.75 });
       else st.placeWords({ z: -7, width: mix(14.9, 12, P / 0.6), lean: 1.02, stretch: 2 }, { z: 1.62, width: mix(7.1, 6.2, P / 0.6), stretch: 1.8 });
     }
-    this.demo.visible = s < 2.4;
+    this.demo.visible = s < 2.5;
     if (this.entering) {
       chain = 1;
       st.view.z -= 2.4;
@@ -538,6 +594,13 @@ export class Story {
   /** Half the width of the picture at a depth of the scene. */
   private edge(z: number): number {
     return window.innerWidth / 2 / Math.max(1, this.stage.zoomAt(0, 0, z));
+  }
+
+  /** What a boat of the crew carries: a tool's request (-1), or one of the things that are refused. */
+  private print(j: number, n: number) {
+    if (this.slipOf[j] === n) return;
+    this.slipOf[j] = n;
+    this.crew[j]!.boat.reprint(slipFor(n < 0 ? TOOLS[j]! : NEVER[n]!));
   }
 
   private haunt(dt: number) {
@@ -566,10 +629,10 @@ export class Story {
         if (this.tall && this.turn[1 - j]!.state !== "leave") return;
         // round again, as somebody else
         const n = (ui.get().never + 1 + j) % NEVER.length;
-        v.boat.reprint(slipFor(NEVER[n]!));
-        this.slipOf[j] = n;
+        this.print(j, n);
         g.side = -g.side;
         v.visible = true;
+        v.scale = mix(1.25, 1.1, P);
         v.place(g.side * away, FAR + 1, -g.side * 1.2);
         g.state = "come";
       } else if (g.state === "come") {
