@@ -20,6 +20,11 @@ export const usePending = () => {
   // the stream keeps this fresh; the interval covers a card that expires while nobody says so
   return useQuery({ queryKey: ["approvals", "open"], queryFn: () => api.approvals("pending,preparing,awaiting_signature,submitting"), select: (d) => d.items, refetchInterval: 20_000 });
 };
+/** The last fifty requests that are settled. Their cards say what an operation alone does not: how much, and to whom. */
+export const useAnswered = () => {
+  const { api } = useOwner();
+  return useQuery({ queryKey: ["approvals", "answered"], queryFn: () => api.approvals("succeeded,rejected,expired,denied,failed,unknown"), select: (d) => d.items });
+};
 export const useApproval = (id: string) => {
   const { api } = useOwner();
   return useQuery({ queryKey: ["approval", id], queryFn: () => api.approval(id) });
