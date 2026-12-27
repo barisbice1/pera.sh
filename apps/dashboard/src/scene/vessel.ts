@@ -26,6 +26,8 @@ export class Vessel {
   }
   scale = 1;
   visible = true;
+  /** On a line: it keeps to its goal and heading however fast they move, forward or back. */
+  towed = false;
   private e = new THREE.Euler(0, 0, 0, "YXZ");
   private wakeIn = 0;
   private ringIn = 0;
@@ -48,6 +50,14 @@ export class Vessel {
   sailTo(x: number, z: number, maxSpeed = this.maxSpeed) {
     this.goal.set(x, z);
     this.maxSpeed = maxSpeed;
+    this.towed = false;
+  }
+
+  /** Hold it at a point that the page decides, not the wind. */
+  tow(x: number, z: number, heading: number) {
+    this.goal.set(x, z);
+    this.restHeading = heading;
+    this.towed = true;
   }
 
   /** Something touched it: it dips and comes back up. */
@@ -90,18 +100,23 @@ export class Vessel {
     const dist = Math.hypot(dx, dz);
     const want = Math.min(this.maxSpeed, dist * this.press);
     const k = 1 - Math.exp(-dt * 1.7);
-    this.vel.x += ((dist > 0.001 ? (dx / dist) * want : 0) - this.vel.x) * k;
-    this.vel.y += ((dist > 0.001 ? (dz / dist) * want : 0) - this.vel.y) * k;
+    if (this.towed) {
+      const pull = (1 - Math.exp(-dt * 8)) / Math.max(dt, 0.001);
+      this.vel.set(dx * pull, dz * pull);
+    } else {
+      this.vel.x += ((dist > 0.001 ? (dx / dist) * want : 0) - this.vel.x) * k;
+      this.vel.y += ((dist > 0.001 ? (dz / dist) * want : 0) - this.vel.y) * k;
+    }
     this.pos.x += this.vel.x * dt;
     this.pos.y += this.vel.y * dt;
     const sp = this.vel.length();
     let turn = 0;
-    const sailing = sp > 0.45 && (dist > 1.3 || this.restHeading === null);
+    const sailing = !this.towed && sp > 0.45 && (dist > 1.3 || this.restHeading === null);
     const aim = sailing ? Math.atan2(this.vel.x, this.vel.y) : this.restHeading;
     if (aim !== null) {
       let d = aim - this.heading;
       d = Math.atan2(Math.sin(d), Math.cos(d));
-      const rate = sailing ? Math.min(1, sp) * 2.2 : 1.5;
+      const rate = sailing ? Math.min(1, sp) * 2.2  : this.towed ? 6 : 1.5;
       turn = d * (1 - Math.exp(-dt * rate));
       this.heading += turn;
     }
@@ -117,7 +132,7 @@ export class Vessel {
     const left = at(0, -0.42);
     const h = (bow + stern + right + left) / 4;
     const pitch = -Math.atan2(bow - stern, 1.7 * k2) * calm - Math.min(sp, 3) * 0.035;
-    const roll = Math.atan2(right - left, 0.84 * k2) * 0.85 * calm - (turn / Math.max(dt, 0.001)) * 0.09;
+    const roll = Math.atan2(right - left, 0.84 * k2) * 0.85 * calm - Math.max(-3, Math.min(3, turn / Math.max(dt, 0.001))) * 0.09;
     this.float(dt, h, pitch, roll);
     const g = this.boat.group;
     g.visible = this.visible;

@@ -171,7 +171,7 @@ export class Stage {
   /** Build the map in the gaps between frames, then draw it once out of sight so that showing it costs nothing. */
   addLand(light: boolean) {
     if (this.land) return;
-    const land = (this.land = new Land(this.chain.material, light));
+    const land = (this.land = new Land(light));
     const work = land.build();
     const step = () => {
       if (this.gone) return;
@@ -182,6 +182,12 @@ export class Stage {
       const show = () => {
         if (this.gone) return;
         land.group.visible = true;
+        // the only time the map's shadows are drawn: with the chain where it belongs
+        const { chain } = this;
+        chain.berth = land.berth;
+        chain.moor = 1;
+        chain.write();
+        chain.mesh.castShadow = true;
         this.renderer.shadowMap.needsUpdate = true;
         const rt = new THREE.WebGLRenderTarget(16, 16);
         const eye = new THREE.PerspectiveCamera(34, 1, 0.1, 600);
@@ -192,6 +198,8 @@ export class Stage {
         this.renderer.setRenderTarget(null);
         rt.dispose();
         land.group.visible = false;
+        chain.moor = 0;
+        chain.write();
       };
       land.group.visible = true;
       const compiled = this.renderer.compileAsync(this.scene, this.camera);
@@ -228,6 +236,13 @@ export class Stage {
 
   placeBelow(x: number, z: number, width: number, stretch: number) {
     if (this.below) this.water.uniforms.uWordsAt.value.set(x, z, width, (width / this.below.ratio) * stretch);
+  }
+
+  /** Lay the drowned word in the middle of a stretch of open water, as large as fits. */
+  fitBelow(z: number, w: number, l: number) {
+    if (!this.below) return;
+    const stretch = Math.min(1.75, Math.max(1.05, (l / w) * this.below.ratio));
+    this.placeBelow(0, z, Math.min(w, (l / stretch) * this.below.ratio), stretch);
   }
 
   /** Where the leaning words are, how wide and how far back they lean (radians); where the drowned ones are, how wide and how stretched. */
@@ -409,8 +424,11 @@ export class Stage {
     }
     this.water.uniforms.uNight.value = this.night;
 
+    // its ends reach the towers before the picture is wide enough to show that they were loose
+    const wide = this.size.w / 2 / Math.max(0.01, this.zoomAt(0, 0, 0)) + Math.abs(this.cur.lx);
+    this.chain.moor = this.chain.berth ? THREE.MathUtils.smoothstep(wide, 11.5, 15.5) : 0;
     this.chain.update(dt, t, this.ripples, (x, z, s) => this.drops.splash(x, z, s));
-    for (const v of this.vessels) v.update(dt, t, this.ripples, this.sun, this.opts.reduced ? 0.25 : 1);
+    for (const v of this.vessels) if (v.visible || v.boat.group.visible) v.update(dt, t, this.ripples, this.sun, this.opts.reduced ? 0.25 : 1);
     if (this.words.above > 0.002) this.lettering?.above.part(dt, this.placed, this.vessels);
     this.drops.update(dt, this.ripples);
     this.ripples.step(dt);
@@ -440,12 +458,11 @@ export class Stage {
     this.water.uniforms.uWordsOn.value = this.words.below;
     this.signMat.opacity = this.words.above;
     if (this.sign) this.sign.visible = this.words.above > 0.002;
-    this.chain.mesh.visible = m < 0.55;
     if (this.land?.ready) {
       this.land.group.visible = m > 0.002;
       if (m > 0.002) {
         this.land.set(this.night, m);
-        this.land.raise(Math.min(1, Math.max(0, (m - 0.35) / 0.6)));
+        this.land.raise(this.chain.moor * Math.min(1, m / 0.6));
       }
     }
     this.renderer.shadowMap.needsUpdate = false;
@@ -462,8 +479,9 @@ export class Stage {
     this.chain.material.emissive.copy(palette.sun).multiplyScalar(this.night * (0.03 + m * 0.3));
     const lamps = this.water.uniforms.uLamp.value;
     const hulls = this.water.uniforms.uHull.value;
+    const afloat = this.vessels.filter((v) => v.visible);
     lamps.forEach((l, i) => {
-      const v = this.vessels[i];
+      const v = afloat[i];
       if (v) l.set(v.pos.x, v.pos.y, v.visible ? Math.max(0, 1 - v.lift) : 0);
       // the direction of the keel, divided by the size of the boat
       if (v) hulls[i]!.set(v.pos.x, v.pos.y, Math.sin(v.heading) / v.scale, Math.cos(v.heading) / v.scale);

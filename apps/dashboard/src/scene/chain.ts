@@ -9,7 +9,9 @@ import { waveHeight } from "./waves";
 
 const D = 0.23; // bar thickness
 const PITCH = D * 4; // inner length of a link: the distance between two links
-const N = 35; // links
+/** How many links there are, on the water and between the two towers alike: it is one chain. */
+export const LINKS = 35;
+const N = LINKS;
 const L = N * PITCH;
 
 /** A link: a round bar bent into a stadium. */
@@ -126,6 +128,10 @@ export class Chain {
   readonly material: THREE.MeshStandardMaterial;
   /** 0 is up, 1 is down. The windlass follows this at its own speed. */
   target = 0;
+  /** Where it really hung: a point for every joint, from the Pera shore to the old city. */
+  berth: THREE.Vector3[] | null = null;
+  /** 0 is the chain on the water in front of you, 1 is the same chain made fast to its two towers. */
+  moor = 0;
   private paid = 0;
   private p = new Float32Array((N + 1) * 3);
   private q = new Float32Array((N + 1) * 3);
@@ -135,7 +141,9 @@ export class Chain {
   private roll = new THREE.Quaternion();
   private dir = new THREE.Vector3();
   private mid = new THREE.Vector3();
-  private one = new THREE.Vector3(1, 1, 1);
+  private size = new THREE.Vector3(1, 1, 1);
+  private a = new THREE.Vector3();
+  private b = new THREE.Vector3();
   private X = new THREE.Vector3(1, 0, 0);
 
   constructor(grain: THREE.Texture) {
@@ -243,6 +251,7 @@ export class Chain {
   }
 
   update(dt: number, time: number, ripples: Ripples, splash: Splash) {
+    const near = this.moor < 0.5;
     // the windlass: quick to let go, slower to haul in
     const speed = this.target > this.paid ? 1.15 : 0.8;
     const d = this.target - this.paid;
@@ -250,7 +259,7 @@ export class Chain {
     const before = this.p.slice();
     const steps = Math.max(1, Math.round(dt * 120));
     for (let i = 0; i < steps; i++) this.solve(1 / 120, time);
-    for (let i = 1; i < N; i++) {
+    for (let i = 1; near && i < N; i++) {
       const j = i * 3;
       const x = this.p[j]!;
       const z = this.p[j + 2]!;
@@ -277,16 +286,31 @@ export class Chain {
     this.write();
   }
 
-  private write() {
+  /** A joint of the chain, wherever it is between the water and the towers. */
+  private joint(i: number, out: THREE.Vector3): THREE.Vector3 {
+    out.fromArray(this.p, i * 3);
+    return this.moor > 0 && this.berth ? out.lerp(this.berth[i]!, this.moor) : out;
+  }
+
+  /** Put the links where the joints are. */
+  write() {
+    const { a, b } = this;
+    const m = this.berth ? this.moor : 0;
+    this.joint(0, a);
     for (let i = 0; i < N; i++) {
-      const a = i * 3;
-      this.dir.set(this.p[a + 3]! - this.p[a]!, this.p[a + 4]! - this.p[a + 1]!, this.p[a + 5]! - this.p[a + 2]!).normalize();
-      this.mid.set((this.p[a]! + this.p[a + 3]!) / 2, (this.p[a + 1]! + this.p[a + 4]!) / 2, (this.p[a + 2]! + this.p[a + 5]!) / 2);
+      this.joint(i + 1, b);
+      this.dir.subVectors(b, a);
+      const long = this.dir.length() / PITCH;
+      this.dir.normalize();
+      this.mid.addVectors(a, b).multiplyScalar(0.5);
       this.quat.setFromUnitVectors(this.X, this.dir);
-      this.roll.setFromAxisAngle(this.X, 0.5 + (i % 2) * (Math.PI / 2) + Math.sin(i * 12.9) * 0.09);
+      this.roll.setFromAxisAngle(this.X, 0.5 - m * 0.25 + (i % 2) * (Math.PI / 2) + Math.sin(i * 12.9) * 0.09 * (1 - m));
       this.quat.multiply(this.roll);
-      this.m.compose(this.mid, this.quat, this.one);
+      // from high up it has to be a little stouter to be seen at all
+      this.size.set(1 + (long - 1) * m, 1 + m * 0.42, 1 + m * 0.42);
+      this.m.compose(this.mid, this.quat, this.size);
       this.mesh.setMatrixAt(i, this.m);
+      a.copy(b);
     }
     this.mesh.instanceMatrix.needsUpdate = true;
   }

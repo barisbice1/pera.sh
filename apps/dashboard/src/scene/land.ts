@@ -7,7 +7,7 @@ import { mergeGeometries } from "three/addons/utils/BufferGeometryUtils.js";
 
 import data from "@/assets/land.json";
 
-import { linkGeometry } from "./chain";
+import { LINKS } from "./chain";
 import { buildCity, SHADE_N, type Block, type City, type Kind } from "./city";
 import { CELL, LEVELS, N, SHEET, SHORE, X0, Z0 } from "./ground";
 import { palette } from "./palette";
@@ -215,12 +215,9 @@ export class Land {
   private shade: THREE.DataTexture;
   private built: THREE.MeshStandardMaterial;
   private cast = new THREE.ShadowMaterial({ color: "#0d5a66", transparent: true, depthWrite: false, opacity: 0 });
-  private chain = new THREE.Group();
+  private floats = new THREE.Group();
 
-  constructor(
-    private iron: THREE.Material,
-    private light = false,
-  ) {
+  constructor(private light = false) {
     this.shade = new THREE.DataTexture(new Uint8Array(SHADE_N * SHADE_N).fill(255), SHADE_N, SHADE_N, THREE.RedFormat);
     this.shade.magFilter = this.shade.minFilter = THREE.LinearFilter;
     this.shade.needsUpdate = true;
@@ -348,7 +345,7 @@ vCell = vec4(position, 0.0);
     this.group.add(mesh);
   }
 
-  /** The chain, from one tower to the other: high at the ends, down on its floats in the middle. */
+  /** Where the chain hangs, from one tower to the other: high at the ends, down on its floats in the middle. */
   private hang(city: City) {
     const FACE = 1.12;
     const [a, b] = city.anchors.map((t) => new THREE.Vector3(t.x + t.dx * FACE, SHORE + 2.15, t.z + t.dz * FACE)) as [THREE.Vector3, THREE.Vector3];
@@ -380,33 +377,13 @@ vCell = vec4(position, 0.0);
       len.push(len[i - 1]! + q.distanceTo(p));
       p.copy(q);
     }
-    const SIZE = 1.75;
-    const { geo, pitch } = linkGeometry(40, 9);
-    const links = Math.round(len[FINE]! / (pitch * SIZE));
-    const scale = len[FINE]! / links / pitch;
-    const pts: THREE.Vector3[] = [];
     let k = 0;
-    for (let i = 0; i <= links; i++) {
-      const want = (len[FINE]! * i) / links;
+    for (let i = 0; i <= LINKS; i++) {
+      const want = (len[FINE]! * i) / LINKS;
       while (k < FINE - 1 && len[k + 1]! < want) k++;
       at((k + (want - len[k]!) / Math.max(1e-6, len[k + 1]! - len[k]!)) / FINE, q);
-      pts.push(q.clone());
+      this.berth.push(q.clone());
     }
-    geo.setAttribute("aSeed", new THREE.InstancedBufferAttribute(Float32Array.from({ length: links }, (_, i) => (i * 0.61803) % 1), 1));
-    const mesh = new THREE.InstancedMesh(geo, this.iron, links);
-    const X = new THREE.Vector3(1, 0, 0);
-    const m = new THREE.Matrix4();
-    const turn = new THREE.Quaternion();
-    const roll = new THREE.Quaternion();
-    for (let i = 0; i < links; i++) {
-      const dir = q.subVectors(pts[i + 1]!, pts[i]!).normalize();
-      turn.setFromUnitVectors(X, dir).multiply(roll.setFromAxisAngle(X, 0.25 + (i % 2) * (Math.PI / 2)));
-      m.compose(p.addVectors(pts[i]!, pts[i + 1]!).multiplyScalar(0.5), turn, new THREE.Vector3(scale, scale, scale));
-      mesh.setMatrixAt(i, m);
-    }
-    mesh.castShadow = true;
-    mesh.frustumCulled = false;
-    this.chain.add(mesh);
     // logs lashed in threes, where the chain comes down to the water
     const logs: THREE.BufferGeometry[] = [];
     for (const t of [0.34, 0.5, 0.66]) {
@@ -417,21 +394,20 @@ vCell = vec4(position, 0.0);
         logs.push(part(log, 0, 0, e, (_, ny) => 0.72 + 0.28 * Math.max(0, ny)).rotateY(ang).translate(o.x, Math.max(0.02, o.y - 0.62), o.z));
       }
     }
-    // the ring in each tower that the last link hangs from
-    for (const e of [a, b]) logs.push(part(new THREE.TorusGeometry(0.42, 0.13, 7, 16), 0, 0, 0, () => 0.7, Math.atan2(b.x - a.x, b.z - a.z)).translate(e.x, e.y, e.z));
     const floats = new THREE.Mesh(mergeGeometries(logs), this.built);
-    floats.castShadow = floats.receiveShadow = true;
-    this.chain.add(floats);
-    this.group.add(this.chain);
-    this.span = pts;
+    // the ring in each tower that the last link hangs from
+    const rings = new THREE.Mesh(mergeGeometries([a, b].map((e) => part(new THREE.TorusGeometry(0.42, 0.13, 7, 16), 0, 0, 0, () => 0.7, Math.atan2(b.x - a.x, b.z - a.z)).translate(e.x, e.y, e.z))), this.built);
+    floats.castShadow = floats.receiveShadow = rings.castShadow = true;
+    this.floats.add(floats);
+    this.group.add(this.floats, rings);
   }
-  /** Where the links are, for whoever wants to check. */
-  span: THREE.Vector3[] = [];
+  /** A point for every joint of the chain. */
+  readonly berth: THREE.Vector3[] = [];
 
-  /** The chain comes up out of the water as the map opens; 0 is below, 1 is in place. */
+  /** The floats come up under the chain once it is made fast; 0 is below the water, 1 is in place. */
   raise(v: number) {
-    this.chain.position.y = -3.4 * (1 - v);
-    this.chain.visible = v > 0.01;
+    this.floats.position.y = -1.6 * (1 - v);
+    this.floats.visible = v > 0.01;
   }
 
   set(night: number, map: number) {
