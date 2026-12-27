@@ -35,7 +35,8 @@ export class Stage {
   readonly renderer: THREE.WebGLRenderer;
   readonly scene = new THREE.Scene();
   readonly camera = new THREE.PerspectiveCamera(34, 1, 0.1, 400);
-  readonly chain = new Chain();
+  private tile = createTile();
+  readonly chain = new Chain(this.tile);
   readonly drops = new Drops();
   readonly ripples: Ripples;
   readonly land = new Land();
@@ -110,7 +111,7 @@ export class Stage {
     this.night = this.nightTarget = opts.night ? 1 : 0;
     setPaletteNight(this.night);
     this.water = createWater(
-      { ripple: this.ripples.texture, tile: createTile(), reflect: this.rtReflect.texture, refract: this.rtRefract.texture, shadow: this.rtShadow.texture, shore },
+      { ripple: this.ripples.texture, tile: this.tile, reflect: this.rtReflect.texture, refract: this.rtRefract.texture, shadow: this.rtShadow.texture, shore },
       this.sun,
       this.shadowM,
       opts.dense ?? true,

@@ -13,7 +13,7 @@ const N = 35; // links
 const L = N * PITCH;
 
 /** A link: a round bar bent into a stadium. */
-function linkGeometry(): THREE.BufferGeometry {
+export function linkGeometry(AROUND = 80, SIDES = 16): { geo: THREE.BufferGeometry; pitch: number } {
   const r = D * 1.28; // radius of the bends (bar centre)
   const half = (PITCH + D) / 2 - r;
   class Stadium extends THREE.Curve<THREE.Vector3> {
@@ -31,7 +31,90 @@ function linkGeometry(): THREE.BufferGeometry {
       return out.set(-half - Math.sin(s / r) * r, -Math.cos(s / r) * r, 0);
     }
   }
-  return new THREE.TubeGeometry(new Stadium(), 72, D / 2, 18, true);
+  const curve = new Stadium();
+  const geo = new THREE.TubeGeometry(curve, AROUND, D / 2, SIDES, true);
+  // forged, not extruded: the bar swells and thins, one side carries the weld that closed the
+  // link, and the inside of each bend is worn flat by the next link
+  const pos = geo.attributes.position as THREE.BufferAttribute;
+  const shade = new Float32Array(pos.count);
+  const c = new THREE.Vector3();
+  const v = new THREE.Vector3();
+  const total = half * 4 + Math.PI * r * 2;
+  for (let i = 0; i < pos.count; i++) {
+    const t = Math.floor(i / (SIDES + 1)) / AROUND;
+    curve.getPoint(t, c);
+    v.fromBufferAttribute(pos, i).sub(c);
+    const s = ((t % 1) * total - half * 1.15) / 0.034;
+    const seam = Math.exp(-s * s);
+    const a = t * Math.PI * 2;
+    let k = 1 + 0.018 * Math.sin(a * 3 + 1) + 0.011 * Math.sin(a * 7 + 2.4) + seam * 0.085 * (1 + 0.35 * Math.sin((i % (SIDES + 1)) * 2.1));
+    // toward the middle of the link, and how far round the bend we are
+    const inward = c.lengthSq() > 0 ? -(v.x * Math.sign(c.x) * Math.max(0, Math.abs(c.x) - half) + v.y * c.y) / (r * (D / 2)) : 0;
+    const bend = Math.max(0, Math.min(1, (Math.abs(c.x) - half * 0.7) / (half * 0.3 + r)));
+    k -= Math.max(0, inward) * bend * 0.07;
+    // the next link sits in the bend and keeps the light out of it
+    shade[i] = 1 - 0.78 * Math.pow(Math.max(0, inward * 0.6 + 0.4), 1.3) * Math.pow(bend, 0.7) - 0.12 * Math.max(0, inward) - seam * 0.1;
+    v.multiplyScalar(k).add(c);
+    pos.setXYZ(i, v.x, v.y, v.z);
+  }
+  geo.setAttribute("aShade", new THREE.BufferAttribute(shade, 1));
+  const normals = geo.attributes.normal as THREE.BufferAttribute;
+  const smooth = normals.clone();
+  geo.computeVertexNormals();
+  // the tube is closed: keep the original normals along its two seams, where averaging cannot reach
+  for (let i = 0; i < pos.count; i++) {
+    const ring = Math.floor(i / (SIDES + 1));
+    if (ring === 0 || ring === AROUND || i % (SIDES + 1) === 0 || i % (SIDES + 1) === SIDES) normals.setXYZ(i, smooth.getX(i), smooth.getY(i), smooth.getZ(i));
+  }
+  return { geo, pitch: PITCH };
+}
+
+/** Old iron that lives in salt water: worn bright where it rubs, dull and a little brown where it does not. */
+function iron(grain: THREE.Texture): THREE.MeshStandardMaterial {
+  const m = withPasses(new THREE.MeshStandardMaterial({ color: palette.metal, metalness: 1, roughness: 0.27, envMapIntensity: 1.3 }), true);
+  const base = m.onBeforeCompile;
+  m.onBeforeCompile = (s, r) => {
+    base.call(m, s, r);
+    s.uniforms.uGrain = { value: grain };
+    s.vertexShader = s.vertexShader
+      .replace("#include <common>", "#include <common>\nattribute float aShade, aSeed;\nvarying vec2 vL;\nvarying vec2 vS;")
+      .replace("#include <begin_vertex>", "#include <begin_vertex>\nvL = uv;\nvS = vec2(aShade, aSeed);");
+    s.fragmentShader = s.fragmentShader
+      .replace("#include <common>", "#include <common>\nvarying vec2 vL;\nvarying vec2 vS;\nuniform sampler2D uGrain;\nfloat gRust, gPit;")
+      .replace(
+        "#include <map_fragment>",
+        /* glsl */ `
+  // wrapped round the bar, whole numbers of tiles both ways, so there is no join
+  vec2 a = vL.xy * vec2(4.0, 1.0) + vS.y * vec2(3.1, 0.7);
+  float blot = texture2D(uGrain, a * 0.5 * vec2(1.0, 2.0)).a;
+  gPit = texture2D(uGrain, a * 3.0 + 0.31).a;
+  // rust starts where the light and the rubbing do not reach
+  gRust = smoothstep(0.42, 0.78, blot * 0.62 + gPit * 0.38 + (1.0 - vS.x) * 0.34);
+  float wetIron = 1.0 - smoothstep(0.05, 0.3 + blot * 0.16, vWp.y);
+  diffuseColor.rgb *= 0.9 + 0.35 * blot;
+  diffuseColor.rgb = mix(diffuseColor.rgb, diffuseColor.rgb * vec3(0.98, 0.62, 0.46) + vec3(0.018, 0.006, 0.0), gRust * 0.75);
+  diffuseColor.rgb *= mix(1.0, 0.72, wetIron);`,
+      )
+      .replace("#include <roughnessmap_fragment>", "float roughnessFactor = clamp(roughness - 0.07 + gRust * 0.34 + (gPit - 0.5) * 0.2, 0.12, 0.9);\nroughnessFactor = mix(roughnessFactor, 0.13, wetIron * 0.75);")
+      .replace("#include <metalnessmap_fragment>", "float metalnessFactor = metalness * (1.0 - gRust * 0.35);")
+      .replace(
+        "#include <normal_fragment_maps>",
+        /* glsl */ `
+  {
+    // hammer marks and pitting
+    float hgt = blot * 0.017 + gPit * 0.0045;
+    vec3 sx = dFdx(-vViewPosition), sy = dFdy(-vViewPosition);
+    vec3 r1 = cross(sy, normal), r2 = cross(normal, sx);
+    float det = dot(sx, r1);
+    normal = normalize(abs(det) * normal - sign(det) * (dFdx(hgt) * r1 + dFdy(hgt) * r2));
+  }`,
+      )
+      .replace("#include <aomap_fragment>", "float ao = vS.x;\nreflectedLight.indirectDiffuse *= ao;\nreflectedLight.indirectSpecular *= ao * mix(1.0, 0.8, gRust);\nreflectedLight.directDiffuse *= mix(0.4, 1.0, ao);\nreflectedLight.directSpecular *= mix(0.25, 1.0, ao);");
+  };
+  m.customProgramCacheKey = () => "iron";
+  // three copies the colour it is given; this one should follow the hour of the day
+  m.color = palette.metal;
+  return m;
 }
 
 export interface Splash {
@@ -55,10 +138,11 @@ export class Chain {
   private one = new THREE.Vector3(1, 1, 1);
   private X = new THREE.Vector3(1, 0, 0);
 
-  constructor() {
-    this.material = withPasses(new THREE.MeshStandardMaterial({ color: palette.metal, metalness: 1, roughness: 0.27, envMapIntensity: 1.25 }), true);
-    this.material.color = palette.metal;
-    this.mesh = new THREE.InstancedMesh(linkGeometry(), this.material, N);
+  constructor(grain: THREE.Texture) {
+    this.material = iron(grain);
+    const link = linkGeometry().geo;
+    link.setAttribute("aSeed", new THREE.InstancedBufferAttribute(Float32Array.from({ length: N }, (_, i) => (i * 0.61803) % 1), 1));
+    this.mesh = new THREE.InstancedMesh(link, this.material, N);
     this.mesh.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
     this.mesh.frustumCulled = false;
     const [ax, ay, az, bx, by, bz] = this.anchors();
