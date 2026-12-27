@@ -50,6 +50,17 @@ export const REQUESTS: DemoRequest[] = [
     refused: "It is over your cap, so pera turned it back. You never had to look at it.",
   },
   {
+    agent: "Codex",
+    hull: "vote",
+    title: "Call vote on a contract",
+    toLabel: "Contract",
+    to: "On your list",
+    reason: "You asked me to cast your vote before Friday.",
+    moves: "Nothing leaves your wallet",
+    rule: "This contract is on your list",
+    done: "Called. Your vote is in.",
+  },
+  {
     agent: "Hermes",
     hull: "1 USDC",
     title: "Bridge 1 USDC to Base",
@@ -70,20 +81,21 @@ export const LINES = [
 ];
 
 export const TOOLS = [
-  { word: "Pay", hull: "0.01 USDC", text: "A report, an API call, a dataset. pera pays x402 links in USDC, and only the sites and payees you list." },
-  { word: "Swap", hull: "4 XLM", text: "XLM to USDC and back. Whatever comes out can only return to your own wallet." },
-  { word: "Bridge", hull: "1 USDC", text: "USDC to Base Sepolia over Circle's CCTP, to the one address you registered and no other." },
-  { word: "Sign", hull: "XDR", text: "A transaction or a message from another app, decoded into plain words before you see it." },
-  { word: "Write", hull: "invoke", text: "A call to a smart contract. The ones on your list, and nothing that is not." },
+  { word: "Pay", agent: "Claude Code", hull: "0.01 USDC", text: "An x402 link, in USDC. Only sites and payees you list." },
+  { word: "Swap", agent: "Hermes", hull: "4 XLM", text: "XLM to USDC and back. Only into your own wallet." },
+  { word: "Bridge", agent: "Codex", hull: "1 USDC", text: "USDC to Base Sepolia. Only to the address you registered." },
+  { word: "Sign", agent: "Claude Code", hull: "XDR", text: "A transaction from another app, put into plain words first." },
+  { word: "Write", agent: "Hermes", hull: "invoke", text: "A contract call. Only to contracts on your list." },
 ];
 
+/** Each of these ends the sentence "Your assistant can never". */
 export const NEVER = [
-  { hull: "500 USDC", line: "Spend over your cap", why: "The cap counts every call of the last day, waiting ones included." },
-  { hull: "to: ???", line: "Send a swap to somebody else", why: "What a swap pays out may only go to your wallet." },
-  { hull: "0x9f…", line: "Bridge to a new address", why: "Only the address you confirmed with your own signature." },
-  { hull: "C…", line: "Call a contract you did not list", why: "Not on the list means it never becomes a request." },
-  { hull: "merge", line: "Hand over or close your account", why: "Those two operations are refused whatever the reason, always." },
-  { hull: "peera", line: "Pay a look-alike website", why: "Names must match your list letter for letter." },
+  { hull: "500 USDC", agent: "Claude Code", line: "spend over your cap", why: "The cap counts every call of the last day, waiting ones included." },
+  { hull: "to: ???", agent: "Hermes", line: "send a swap to somebody else", why: "What a swap pays out may only go to your wallet." },
+  { hull: "0x9f…", agent: "Codex", line: "bridge to a new address", why: "Only the address you confirmed with your own signature." },
+  { hull: "C…", agent: "Hermes", line: "call a contract you did not list", why: "Not on the list means it never becomes a request." },
+  { hull: "merge", agent: "Claude Code", line: "hand over your account", why: "Closing it or changing who signs is refused whatever the reason." },
+  { hull: "peera", agent: "Codex", line: "pay a look-alike website", why: "Names must match your list letter for letter." },
 ];
 
 export const REPORT_URL = "https://barisbice1.github.io/pera.sh/";

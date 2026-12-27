@@ -3,6 +3,17 @@
 @import "@fontsource-variable/spline-sans-mono/index.css";
 
 @custom-variant dark (&:where(.dark, .dark *));
+/* Room for two columns: a desk, or a phone lying on its side. The second also has little height. */
+@custom-variant wide {
+  @media (min-width: 1024px), ((max-height: 540px) and (min-aspect-ratio: 3/2)) {
+    @slot;
+  }
+}
+@custom-variant short {
+  @media (max-height: 540px) and (min-aspect-ratio: 3/2) {
+    @slot;
+  }
+}
 
 /* The wide cut of Mona Sans, for display type only. */
 @font-face {
@@ -35,6 +46,8 @@
   --paper-ink: #06262b;
   --paper-2: #3f6167;
   --paper-line: #cfe3e4;
+  --boat-paper: #eaf7f6;
+  --boat-ink: #06343b;
   color-scheme: light;
 }
 
@@ -59,6 +72,8 @@
   --paper-ink: #0a2a2f;
   --paper-2: #51594f;
   --paper-line: #cbab80;
+  --boat-paper: #f2dcc0;
+  --boat-ink: #0a2a2f;
   color-scheme: dark;
 }
 
@@ -137,14 +152,116 @@ html.lenis body {
   overflow: clip;
 }
 
-/* A sheet that has been a boat: the folds stay in the paper. */
-.creased {
-  --fold: color-mix(in srgb, var(--paper-line) 60%, transparent);
-  background-image:
-    linear-gradient(to top right, transparent calc(50% - 0.6px), var(--fold) 50%, transparent calc(50% + 0.6px)),
-    linear-gradient(to bottom right, transparent calc(50% - 0.6px), var(--fold) 50%, transparent calc(50% + 0.6px)),
-    linear-gradient(90deg, transparent calc(50% - 0.6px), var(--fold) 50%, transparent calc(50% + 0.6px)),
-    linear-gradient(transparent calc(50% - 0.6px), var(--fold) 50%, transparent calc(50% + 0.6px));
+/* The line being talked about, gone over with a marker. */
+.paper-row {
+  position: relative;
+}
+.paper-row::before {
+  content: "";
+  position: absolute;
+  inset: -1.4cqw -2.6cqw;
+  border-radius: 1.2cqw;
+  background: rgb(63 190 198 / 0.27);
+  transform: scaleX(0);
+  transform-origin: 0 50%;
+  transition: transform 0.55s cubic-bezier(0.6, 0, 0.1, 1);
+}
+.paper-row:not(.is-read)::before {
+  transform-origin: 100% 50%;
+}
+.paper-row.is-read::before {
+  transform: none;
+}
+.paper-row > * {
+  position: relative;
+}
+
+/* The city goes quiet where there is something to read. */
+.map-haze {
+  background: radial-gradient(closest-side, rgb(222 239 232 / 0.93) 38%, rgb(222 239 232 / 0.72) 62%, rgb(222 239 232 / 0));
+}
+.dark .map-haze {
+  background: radial-gradient(closest-side, rgb(3 56 63 / 0.9) 38%, rgb(3 56 63 / 0.66) 62%, rgb(3 56 63 / 0));
+}
+
+/* The bar of the mark slides out and locks again. */
+.mark-bar {
+  transition: transform 0.55s cubic-bezier(0.34, 1.5, 0.5, 1);
+}
+.logo:hover .mark-bar {
+  transform: translateX(-8px);
+}
+
+.boat-button {
+  --dock: 2.35rem;
+  flex: none;
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  height: 2.5rem;
+  padding: 0 calc(var(--dock) + 0.75rem) 0 1rem;
+  border-radius: 11px;
+  overflow: hidden;
+  background: var(--action);
+  color: var(--on-action);
+  font-size: 15px;
+  font-weight: 620;
+  white-space: nowrap;
+  user-select: none;
+}
+.boat-button.is-lg {
+  --dock: 2.9rem;
+  height: 3.25rem;
+  padding-left: 1.4rem;
+  font-size: 17px;
+  border-radius: 13px;
+}
+.boat-button-paper {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  align-items: center;
+  padding-left: 1rem;
+  background: var(--boat-paper);
+  color: var(--boat-ink);
+  clip-path: inset(4px 4px 4px calc(100% - var(--dock)) round 8px);
+  transition: clip-path 0.5s cubic-bezier(0.7, 0.1, 0.15, 1);
+}
+.is-lg .boat-button-paper {
+  padding-left: 1.4rem;
+}
+.boat-button-dock {
+  position: absolute;
+  right: 4px;
+  top: 0;
+  bottom: 0;
+  width: calc(var(--dock) - 4px);
+  overflow: hidden;
+}
+.boat-button-dock svg {
+  position: absolute;
+  left: 50%;
+  top: 50%;
+  width: 56%;
+  margin: -0.42em 0 0 -28%;
+  transition: transform 0.55s cubic-bezier(0.5, 0.05, 0.15, 1);
+}
+.boat-button-dock svg:first-child {
+  transform: translateX(-190%) rotate(-14deg);
+}
+@media (hover: hover) {
+  .boat-button:hover .boat-button-paper {
+    clip-path: inset(0 0 0 0 round 11px);
+  }
+  .boat-button:hover svg:first-child {
+    transform: none;
+  }
+  .boat-button:hover svg:last-child {
+    transform: translateX(190%) rotate(12deg);
+  }
+}
+.boat-button:active {
+  translate: 0 1px;
 }
 
 @keyframes veil {
@@ -184,6 +301,11 @@ html.lenis body {
 }
 
 @media (prefers-reduced-motion: reduce) {
+  .mark-bar,
+  .boat-button-paper,
+  .boat-button-dock svg {
+    transition: none !important;
+  }
   .dialog-veil,
   .dialog-body {
     animation: none !important;
