@@ -1,17 +1,18 @@
-import { ArrowUpRight, ArrowUUpLeft, ArrowsLeftRight, CaretLeft, CaretRight, Check, CircleNotch, CurrencyCircleDollar, Hourglass, Path, PenNib, TerminalWindow, WarningCircle, Waves, X, type Icon } from "@phosphor-icons/react";
+import { ArrowUpRight, ArrowUUpLeft, CaretLeft, CaretRight, Check, CircleNotch, Hourglass, WarningCircle, Waves, X, type Icon } from "@phosphor-icons/react";
 import { useEffect, useState, type CSSProperties } from "react";
 import { Link } from "react-router-dom";
 
+import { RequestMark } from "@/brand/coins";
 import type { Operation, Tool } from "@/lib/api";
 import { useAnswered, useOperations, usePending } from "@/lib/data";
 import { ago, clock, day, outcome, ruleWords, TOOL_NAME } from "@/lib/format";
 import { cn } from "@/lib/utils";
 import { Skeleton } from "@/ui/kit";
 
+import { TOOL_ICON } from "./tools";
 import { useFit, type Pager, type Turning } from "./useFit";
 
-export const TOOL_ICON: Record<Tool, Icon> = { pay: CurrencyCircleDollar, swap: ArrowsLeftRight, bridge: Path, sign: PenNib, write: TerminalWindow };
-
+/** What a tool is, where there is no request yet. */
 export function ToolMark({ tool, className }: { tool: Tool; className?: string }) {
   const I = TOOL_ICON[tool];
   return (
@@ -35,13 +36,15 @@ function useRows(items: Operation[]) {
   const answered = useAnswered().data;
   return items.map((o) => {
     const card = open?.find((a) => a.operationId === o.id);
+    const paper = (card ?? answered?.find((a) => a.operationId === o.id))?.card;
     const denied = o.verdict === "deny";
     return {
       o,
       card,
       denied,
       Sign: sign(o),
-      title: (card ?? answered?.find((a) => a.operationId === o.id))?.card.title ?? TOOL_NAME[o.tool],
+      title: paper?.title ?? TOOL_NAME[o.tool],
+      outflows: paper?.outflows,
       why: denied ? ruleWords(o.rule, o.result?.ruleText) : o.status === "failed" ? o.result?.error?.message : undefined,
       // the last one is where it ended: for a bridge that is on Base
       tx: o.txHashes[o.txHashes.length - 1]?.explorer,
@@ -120,7 +123,7 @@ export function OperationRows({ p, empty, wide }: { p: Pages; empty: string; wid
                 wide ? "md:grid-cols-[40px_minmax(0,1fr)_minmax(0,300px)_92px] md:gap-x-5" : "sm:grid-cols-[40px_minmax(0,1fr)_auto]",
               )}
             >
-              <ToolMark tool={r.o.tool} />
+              <RequestMark tool={r.o.tool} outflows={r.outflows} />
               <div className="min-w-0">
                 <p className="truncate text-[16px] leading-snug font-[640]">{r.title}</p>
                 <p title={r.o.reason} className="truncate text-[15px] leading-snug text-ink-2">
