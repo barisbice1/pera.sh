@@ -1,0 +1,194 @@
+@import "tailwindcss";
+@import "@fontsource-variable/mona-sans/wdth.css";
+@import "@fontsource-variable/spline-sans-mono/index.css";
+
+@custom-variant dark (&:where(.dark, .dark *));
+
+/* The wide cut of Mona Sans, for display type only. */
+@font-face {
+  font-family: "Pera Display";
+  font-style: normal;
+  font-display: swap;
+  font-weight: 200 900;
+  font-stretch: 125%;
+  src: url("@fontsource-variable/mona-sans/files/mona-sans-latin-wdth-normal.woff2") format("woff2-variations");
+}
+
+/* Day: Aqua Splash (PANTONE 14-4812, about #85CED1) and turquoise over pale water. */
+:root {
+  --bg: #f0f9f9;
+  --surface: #ffffff;
+  --sunk: #e2f2f2;
+  --line: #cbe3e4;
+  --line-strong: #9fc9cc;
+  --ink: #06262b;
+  --ink-2: #33575d;
+  --ink-3: #547379;
+  --aqua: #85ced1;
+  --turquoise: #0e8c96;
+  --action: #0a6670;
+  --action-hover: #085058;
+  --on-action: #ffffff;
+  --stop: #b93a24;
+  --on-stop: #ffffff;
+  --paper: #fafffe;
+  --paper-ink: #06262b;
+  --paper-2: #3f6167;
+  --paper-line: #cfe3e4;
+  color-scheme: light;
+}
+
+/* Night: the same water without the sun. */
+.dark {
+  --bg: #041619;
+  --surface: #082227;
+  --sunk: #020e11;
+  --line: #14363c;
+  --line-strong: #27555d;
+  --ink: #e1f5f4;
+  --ink-2: #a3c7c9;
+  --ink-3: #82a6a9;
+  --aqua: #85ced1;
+  --turquoise: #4bb9bf;
+  --action: #85ced1;
+  --action-hover: #a5dfe1;
+  --on-action: #04191d;
+  --stop: #ff8d75;
+  --on-stop: #2a0a04;
+  --paper: #f2dcc0;
+  --paper-ink: #0a2a2f;
+  --paper-2: #51594f;
+  --paper-line: #cbab80;
+  color-scheme: dark;
+}
+
+@theme inline {
+  --color-bg: var(--bg);
+  --color-surface: var(--surface);
+  --color-sunk: var(--sunk);
+  --color-line: var(--line);
+  --color-line-strong: var(--line-strong);
+  --color-ink: var(--ink);
+  --color-ink-2: var(--ink-2);
+  --color-ink-3: var(--ink-3);
+  --color-aqua: var(--aqua);
+  --color-turquoise: var(--turquoise);
+  --color-action: var(--action);
+  --color-action-hover: var(--action-hover);
+  --color-on-action: var(--on-action);
+  --color-stop: var(--stop);
+  --color-on-stop: var(--on-stop);
+  --color-paper: var(--paper);
+  --color-paper-ink: var(--paper-ink);
+  --color-paper-2: var(--paper-2);
+  --color-paper-line: var(--paper-line);
+  --font-sans: "Mona Sans Variable", ui-sans-serif, system-ui, sans-serif;
+  --font-display: "Pera Display", "Mona Sans Variable", ui-sans-serif, sans-serif;
+  --font-mono: "Spline Sans Mono Variable", ui-monospace, monospace;
+  --ease-out-soft: cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+@layer base {
+  * {
+    border-color: var(--line);
+  }
+  html {
+    background: var(--bg);
+    -webkit-text-size-adjust: 100%;
+  }
+  body {
+    font-family: var(--font-sans);
+    color: var(--ink);
+    font-size: 16px;
+    line-height: 1.5;
+    -webkit-font-smoothing: antialiased;
+    text-rendering: optimizeLegibility;
+  }
+  button,
+  [role="button"],
+  a {
+    cursor: pointer;
+    -webkit-tap-highlight-color: transparent;
+  }
+  :focus-visible {
+    outline: 2px solid var(--turquoise);
+    outline-offset: 3px;
+  }
+  ::selection {
+    background: var(--aqua);
+    color: #04191d;
+  }
+}
+
+/* Mona Sans draws its fixed-width figures in another style; keep the drawn ones. */
+number-flow-react {
+  font-variant-numeric: normal !important;
+}
+
+/* Lenis */
+html.lenis,
+html.lenis body {
+  height: auto;
+}
+.lenis.lenis-smooth {
+  scroll-behavior: auto !important;
+}
+.lenis.lenis-stopped {
+  overflow: clip;
+}
+
+/* A sheet that has been a boat: the folds stay in the paper. */
+.creased {
+  --fold: color-mix(in srgb, var(--paper-line) 60%, transparent);
+  background-image:
+    linear-gradient(to top right, transparent calc(50% - 0.6px), var(--fold) 50%, transparent calc(50% + 0.6px)),
+    linear-gradient(to bottom right, transparent calc(50% - 0.6px), var(--fold) 50%, transparent calc(50% + 0.6px)),
+    linear-gradient(90deg, transparent calc(50% - 0.6px), var(--fold) 50%, transparent calc(50% + 0.6px)),
+    linear-gradient(transparent calc(50% - 0.6px), var(--fold) 50%, transparent calc(50% + 0.6px));
+}
+
+@keyframes veil {
+  from {
+    opacity: 0;
+  }
+}
+@keyframes rise {
+  from {
+    opacity: 0;
+    transform: translate(-50%, calc(-50% + 18px));
+  }
+}
+.dialog-veil[data-state="open"] {
+  animation: veil 0.25s ease-out;
+}
+.dialog-body[data-state="open"] {
+  animation: rise 0.4s var(--ease-out-soft);
+}
+
+/* Approved: the sheet folds itself back into a boat and leaves. Same seven corners, two shapes. */
+.sheet-fold {
+  clip-path: polygon(0% 0%, 25% 0%, 50% 0%, 75% 0%, 100% 0%, 100% 100%, 0% 100%);
+}
+.sheet-fold.is-boat {
+  clip-path: polygon(2% 40%, 31% 55%, 50% 8%, 69% 55%, 98% 40%, 79% 94%, 21% 94%);
+  transform: scale(0.26, 0.15);
+  opacity: 0;
+  transition:
+    clip-path 0.7s var(--ease-out-soft),
+    transform 0.8s var(--ease-out-soft),
+    opacity 0.18s 0.62s linear;
+}
+.sheet-fold.is-boat > * {
+  opacity: 0;
+  transition: opacity 0.16s;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .dialog-veil,
+  .dialog-body {
+    animation: none !important;
+  }
+  .sheet-fold {
+    transition: none !important;
+  }
+}

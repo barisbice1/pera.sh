@@ -1,0 +1,47 @@
+{
+  "name": "@pera/dashboard",
+  "version": "0.1.0",
+  "description": "pera web: the landing page and the owner's dashboard.",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "dev": "vite --port 5173 --strictPort",
+    "build": "vite build",
+    "preview": "vite preview --port 5173 --strictPort",
+    "typecheck": "tsc --noEmit -p tsconfig.json"
+  },
+  "dependencies": {
+    "@fontsource-variable/mona-sans": "6.0.1",
+    "@fontsource-variable/spline-sans-mono": "6.0.1",
+    "@noble/hashes": "2.5.0",
+    "@number-flow/react": "0.6.2",
+    "@pera/core": "workspace:*",
+    "@pera/policy": "workspace:*",
+    "@pera/stellar": "workspace:*",
+    "@phosphor-icons/react": "2.1.10",
+    "@privy-io/react-auth": "3.54.0",
+    "@radix-ui/react-dialog": "^1.3.8",
+    "@radix-ui/react-slider": "^1.7.3",
+    "@radix-ui/react-switch": "^1.4.8",
+    "@stellar/stellar-sdk": "17.5.0",
+    "@tanstack/react-query": "5.108.11",
+    "clsx": "2.1.1",
+    "lenis": "1.3.32",
+    "motion": "15.0.3",
+    "react": "19.3.1",
+    "react-dom": "19.3.1",
+    "react-router-dom": "7.18.8",
+    "tailwind-merge": "3.7.3",
+    "three": "0.188.0"
+  },
+  "devDependencies": {
+    "@tailwindcss/vite": "4.3.5",
+    "@types/react": "^19.2.0",
+    "@types/react-dom": "^19.2.0",
+    "@types/three": "0.188.0",
+    "@vitejs/plugin-react": "6.4.0",
+    "tailwindcss": "4.3.5",
+    "typescript": "5.9.3",
+    "vite": "8.4.6"
+  }
+}

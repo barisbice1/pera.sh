@@ -1,0 +1,22 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+    <title>pera | Nothing passes without you</title>
+    <meta name="description" content="A Stellar testnet wallet your AI assistant can use and only you can open. It asks, you sign, it passes." />
+    <meta name="theme-color" content="#d9f0f0" />
+    <link rel="icon" type="image/svg+xml" href="/icon.svg" />
+    <script>
+      // Before first paint: the saved theme, or the system's.
+      (function () {
+        var t = localStorage.getItem("pera:theme");
+        if (t === "dark" || (!t && matchMedia("(prefers-color-scheme: dark)").matches)) document.documentElement.classList.add("dark");
+      })();
+    </script>
+  </head>
+  <body>
+    <div id="root"></div>
+    <script type="module" src="/src/main.tsx"></script>
+  </body>
+</html>
