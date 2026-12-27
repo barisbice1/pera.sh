@@ -62,19 +62,6 @@ export const Stack = ({ children, className }: { children: ReactNode; className?
 
 export const more = "shrink-0 text-[14.5px] font-[620] text-action underline-offset-4 hover:underline";
 
-export function Section({ title, note, action, children, className }: { title: string; note?: ReactNode; action?: ReactNode; children: ReactNode; className?: string }) {
-  return (
-    <section className={className}>
-      <div className="mb-3 flex items-baseline justify-between gap-4">
-        <h2 className="text-[19px] font-[680] tracking-[-0.01em]">{title}</h2>
-        {action}
-      </div>
-      {note && <p className="-mt-1.5 mb-4 max-w-[44em] text-[15px] leading-[1.5] text-pretty text-ink-2">{note}</p>}
-      {children}
-    </section>
-  );
-}
-
 export const Notice = ({ children, className }: { children: ReactNode; className?: string }) => (
   <p role="alert" className={cn("text-[15px] leading-snug font-[560] text-stop", className)}>
     {children}
