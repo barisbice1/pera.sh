@@ -1,8 +1,13 @@
-// The way in. A paper boat waits at the end of the button; point at it and the paper floods
-// the whole button while the boat sails off and the next one comes in.
-import type { AnchorHTMLAttributes, ReactNode } from "react";
+// The way in. A paper boat waits at the end of the button. Point at it and the paper floods the
+// whole button: the boat sails off and an assistant that can use pera takes its berth, another
+// one every time you come back.
+import { useRef, useState, type AnchorHTMLAttributes, type ReactNode } from "react";
 
+import { AgentLogo } from "@/brand/agents";
 import { cn } from "@/lib/utils";
+
+/** All of these take a remote MCP server with a bearer header, which is what pera needs. */
+const CREW = ["Claude", "Codex", "Grok", "Hermes"];
 
 function PaperBoat({ className }: { className?: string }) {
   return (
@@ -14,14 +19,22 @@ function PaperBoat({ className }: { className?: string }) {
 }
 
 export function BoatButton({ children, className, size = "md", ...rest }: AnchorHTMLAttributes<HTMLAnchorElement> & { children: ReactNode; size?: "md" | "lg" }) {
+  const [next, setNext] = useState(0);
+  const timer = useRef(0);
   return (
-    <a {...rest} className={cn("boat-button", size === "lg" && "is-lg", className)}>
+    <a
+      {...rest}
+      onPointerEnter={() => window.clearTimeout(timer.current)}
+      // the next one is called once this one is out of sight
+      onPointerLeave={() => (timer.current = window.setTimeout(() => setNext((n) => (n + 1) % CREW.length), 600))}
+      className={cn("boat-button", size === "lg" && "is-lg", className)}
+    >
       <span>{children}</span>
       <span aria-hidden className="boat-button-paper">
         <span>{children}</span>
         <span className="boat-button-dock">
-          <PaperBoat />
-          <PaperBoat />
+          <AgentLogo name={CREW[next]} className="is-guest" />
+          <PaperBoat className="is-boat" />
         </span>
       </span>
     </a>

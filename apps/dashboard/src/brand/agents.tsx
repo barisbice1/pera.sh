@@ -3,18 +3,20 @@
 // their owners and only say who is asking.
 import claude from "@/assets/agents/claude.svg?raw";
 import codex from "@/assets/agents/codex.svg?raw";
+import grok from "@/assets/agents/grok.svg?raw";
 import hermes from "@/assets/agents/hermes.svg?raw";
 
-export type AgentMark = "claude" | "codex" | "hermes";
+export type AgentMark = "claude" | "codex" | "hermes" | "grok";
 
 const outline = (svg: string) => Array.from(svg.matchAll(/ d="([^"]+)"/g), (m) => m[1]!).join(" ");
-const SHAPES: Record<AgentMark, string> = { claude: outline(claude), codex: outline(codex), hermes: outline(hermes) };
+const SHAPES: Record<AgentMark, string> = { claude: outline(claude), codex: outline(codex), hermes: outline(hermes), grok: outline(grok) };
 
 /** The mark for an assistant's name, if it is one we know. */
 export function markOf(name: string | undefined): AgentMark | null {
   if (!name) return null;
   if (/claude/i.test(name)) return "claude";
   if (/hermes/i.test(name)) return "hermes";
+  if (/grok/i.test(name)) return "grok";
   return /codex|chatgpt|openai/i.test(name) ? "codex" : null;
 }
 
