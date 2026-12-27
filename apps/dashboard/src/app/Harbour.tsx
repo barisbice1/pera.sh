@@ -93,7 +93,7 @@ export function Harbour({ open, down, fate, onPick, single, className, children 
     if (!el || !c) return;
     let stage: Stage;
     try {
-      stage = new Stage(c, { dense: false, night: document.documentElement.classList.contains("dark") });
+      stage = new Stage(c, { reduced: matchMedia("(prefers-reduced-motion: reduce)").matches, dense: false, night: document.documentElement.classList.contains("dark") });
     } catch {
       return;
     }

@@ -11,6 +11,7 @@ import { Land } from "./land";
 import { palette, setPaletteNight } from "./palette";
 import { PASS, passUniforms, withPasses } from "./passes";
 import { Ripples } from "./ripples";
+import { Headline, type Placed } from "./headline";
 import { letter, type Lettering } from "./sign";
 import { createTile } from "./tile";
 import { Vessel } from "./vessel";
@@ -31,15 +32,21 @@ export interface View {
   fov: number;
 }
 
+/** Steps between day and night for what the metal reflects. */
+const DUSKS = 12;
+
+const idle = (f: () => void) => void (window.requestIdleCallback ? window.requestIdleCallback(f, { timeout: 400 }) : window.setTimeout(f, 34));
+
 export class Stage {
   readonly renderer: THREE.WebGLRenderer;
   readonly scene = new THREE.Scene();
-  readonly camera = new THREE.PerspectiveCamera(34, 1, 0.1, 400);
+  readonly camera = new THREE.PerspectiveCamera(34, 1, 0.1, 900);
   private tile = createTile();
   readonly chain = new Chain(this.tile);
   readonly drops = new Drops();
   readonly ripples: Ripples;
-  readonly land = new Land(this.chain.material);
+  /** The map of the Golden Horn; only a page that shows it asks for it. */
+  land: Land | null = null;
   readonly vessels: Vessel[] = [];
   readonly sun = new THREE.Vector3(-0.44, 0.76, -0.5).normalize();
   /** Where the camera is being asked to be. */
@@ -55,6 +62,10 @@ export class Stage {
   words = { above: 0, below: 0 };
   /** How hard the camera follows the pointer. */
   sway = 1;
+  /** How far the light on the sea floor steps back, for the parts of a page that are there to be read. */
+  quiet = 0;
+  /** Called once the boats and the camera are where this frame draws them. */
+  settled: (() => void) | null = null;
 
   private water: ReturnType<typeof createWater>;
   private mirror = new THREE.PerspectiveCamera();
@@ -69,21 +80,26 @@ export class Stage {
   /** A soft light from the visitor's side, so paper reads as paper against the sun. */
   private front = new THREE.DirectionalLight("#ffffff", 1.1);
   private pmrem: THREE.PMREMGenerator;
-  private envRT: THREE.WebGLRenderTarget | null = null;
-  private envNight = -1;
+  private room = this.furnish();
+  private envs: THREE.WebGLRenderTarget[] = [];
   private sign: THREE.Mesh | null = null;
   private signMat = withPasses(new THREE.MeshBasicMaterial({ transparent: true, depthWrite: false, fog: false, toneMapped: true }), false);
-  private lettering: { above: Lettering; below: Lettering } | null = null;
+  private lettering: { above: Headline; below: Lettering } | null = null;
+  private placed: Placed = { z: -7, width: 1, height: 1, lean: 0 };
   private below: Lettering | null = null;
-  private landShadow = false;
   /** The patch of water the ripples, the fine grid and the shadows follow. */
   private focus = new THREE.Vector3();
   private raf = 0;
+  private gone = false;
   private last = 0;
   private cur: View;
   private swayCur = { x: 0, y: 0 };
   private slow = 0;
-  private dpr = 1;
+  private steps = 0;
+  private fixed = false;
+  /** The part of the full pixel ratio that is being drawn. */
+  private share = 1;
+  private full = 1;
   private size = { w: 1, h: 1 };
   private ray = new THREE.Raycaster();
   private plane = new THREE.Plane(new THREE.Vector3(0, 1, 0), 0);
@@ -116,7 +132,7 @@ export class Stage {
       this.shadowM,
       opts.dense ?? true,
     );
-    this.scene.add(this.water.sky, this.water.mesh, this.chain.mesh, this.drops.points, this.key, this.fill, this.front, this.land.group);
+    this.scene.add(this.water.sky, this.water.mesh, this.chain.mesh, this.drops.points, this.key, this.fill, this.front);
     this.front.position.set(3, 5, 12);
     this.front.layers.enableAll();
     this.chain.mesh.layers.enable(1);
@@ -135,6 +151,7 @@ export class Stage {
     this.pmrem = new THREE.PMREMGenerator(this.renderer);
     this.cur = { ...this.view };
     this.relight();
+    this.prepareDusk();
   }
 
   addVessel(slip: Slip): Vessel {
@@ -151,20 +168,54 @@ export class Stage {
     v.boat.dispose();
   }
 
+  /** Build the map in the gaps between frames, then draw it once out of sight so that showing it costs nothing. */
+  addLand(light: boolean) {
+    if (this.land) return;
+    const land = (this.land = new Land(this.chain.material, light));
+    const work = land.build();
+    const step = () => {
+      if (this.gone) return;
+      if (!work.next().done) return void idle(step);
+      land.raise(1);
+      land.set(this.night, 1);
+      this.scene.add(land.group);
+      const show = () => {
+        if (this.gone) return;
+        land.group.visible = true;
+        this.renderer.shadowMap.needsUpdate = true;
+        const rt = new THREE.WebGLRenderTarget(16, 16);
+        const eye = new THREE.PerspectiveCamera(34, 1, 0.1, 600);
+        eye.position.set(17, 200, 110);
+        eye.lookAt(17, 0, 6);
+        this.renderer.setRenderTarget(rt);
+        this.renderer.render(this.scene, eye);
+        this.renderer.setRenderTarget(null);
+        rt.dispose();
+        land.group.visible = false;
+      };
+      land.group.visible = true;
+      const compiled = this.renderer.compileAsync(this.scene, this.camera);
+      land.group.visible = false;
+      void compiled.then(() => idle(show));
+    };
+    idle(step);
+  }
+
   /** Put the headline in the water. Call once the display font is ready, and again when the layout flips. */
   setWords(above: string[], below: string[]) {
-    this.lettering?.above.texture.dispose();
+    this.lettering?.above.dispose();
     this.lettering?.below.texture.dispose();
-    this.lettering = { above: letter(above), below: letter(below) };
+    this.lettering = { above: new Headline(above), below: letter(below) };
     this.signMat.map = this.lettering.above.texture;
     this.signMat.color = palette.ink;
     this.signMat.needsUpdate = true;
     if (!this.sign) {
-      this.sign = new THREE.Mesh(new THREE.PlaneGeometry(1, 1), this.signMat);
+      this.sign = new THREE.Mesh(this.lettering.above.geometry, this.signMat);
       this.sign.layers.enable(1);
       this.sign.frustumCulled = false;
       this.scene.add(this.sign);
     }
+    this.sign.geometry = this.lettering.above.geometry;
     this.swapWords(null);
   }
 
@@ -179,66 +230,88 @@ export class Stage {
     if (this.below) this.water.uniforms.uWordsAt.value.set(x, z, width, (width / this.below.ratio) * stretch);
   }
 
-  /** Where the standing words are and how wide; where the drowned ones are, how wide and how stretched. */
-  placeWords(a: { z: number; width: number; y?: number }, b: { z: number; width: number; stretch: number }) {
+  /** Where the leaning words are, how wide and how far back they lean (radians); where the drowned ones are, how wide and how stretched. */
+  placeWords(a: { z: number; width: number; y?: number; stretch: number; lean: number }, b: { z: number; width: number; stretch: number }) {
     if (!this.lettering || !this.sign) return;
-    const h = a.width / this.lettering.above.ratio;
+    const h = (a.width / this.lettering.above.ratio) * a.stretch;
     this.sign.scale.set(a.width, h, 1);
-    this.sign.position.set(0, h / 2 + (a.y ?? 0.05), a.z);
+    this.placed = { z: a.z, width: a.width, height: h, lean: a.lean };
+    // the foot of the letters stays on the water at z; the rest leans back from there
+    this.sign.rotation.x = -a.lean;
+    this.sign.position.set(0, (h / 2) * Math.cos(a.lean) + (a.y ?? 0.05), a.z - (h / 2) * Math.sin(a.lean));
     this.placeBelow(0, b.z, b.width, b.stretch);
   }
 
   /** The room the metal reflects: sky, a big soft window behind, water below. */
-  private relight() {
-    if (Math.abs(this.envNight - this.night) < 0.06 && this.envRT) return;
-    this.envNight = this.night;
-    const s = new THREE.Scene();
+  private furnish() {
+    const scene = new THREE.Scene();
+    const sky = { a: { value: new THREE.Color() }, b: { value: new THREE.Color() }, c: { value: new THREE.Color() }, d: { value: new THREE.Color() } };
     const dome = new THREE.Mesh(
       new THREE.SphereGeometry(20, 32, 24),
       new THREE.ShaderMaterial({
         side: THREE.BackSide,
-        uniforms: { a: { value: palette.haze.clone() }, b: { value: palette.top.clone() }, c: { value: palette.shallow.clone() }, d: { value: palette.deep.clone() } },
+        uniforms: sky,
         vertexShader: "varying vec3 p; void main(){ p = normalize(position); gl_Position = projectionMatrix * modelViewMatrix * vec4(position,1.0); }",
         fragmentShader: "varying vec3 p; uniform vec3 a,b,c,d; void main(){ vec3 s = mix(a,b,smoothstep(0.0,0.8,p.y)); vec3 w = mix(c,d,smoothstep(0.0,-0.7,p.y)); gl_FragColor = vec4(mix(w*0.55,s,smoothstep(-0.04,0.04,p.y)),1.0); }",
       }),
     );
-    const panel = (w: number, h: number, x: number, y: number, z: number, i: number) => {
-      const m = new THREE.Mesh(new THREE.PlaneGeometry(w, h), new THREE.MeshBasicMaterial({ color: palette.sun.clone().multiplyScalar(i), side: THREE.DoubleSide }));
+    scene.add(dome);
+    const panel = (w: number, h: number, x: number, y: number, z: number, light: number) => {
+      const m = new THREE.Mesh(new THREE.PlaneGeometry(w, h), new THREE.MeshBasicMaterial({ side: THREE.DoubleSide }));
       m.position.set(x, y, z);
       m.lookAt(0, 0, 0);
-      s.add(m);
+      scene.add(m);
+      return { color: m.material.color, light };
     };
-    const k = 1 - this.night * 0.35;
-    panel(13, 5, -7, 9, -10, 9 * k);
-    panel(3, 12, 13, 5, 4, 4.5 * k);
-    panel(18, 1.6, 0, 6, 13, 3.2 * k);
-    s.add(dome);
-    const rt = this.pmrem.fromScene(s, 0.03);
-    this.scene.environment = rt.texture;
-    this.envRT?.dispose();
-    this.envRT = rt;
-    s.traverse((o) => {
-      if (o instanceof THREE.Mesh) {
-        o.geometry.dispose();
-        (o.material as THREE.Material).dispose();
-      }
-    });
+    return { scene, sky, panels: [panel(13, 5, -7, 9, -10, 9), panel(3, 12, 13, 5, 4, 4.5), panel(18, 1.6, 0, 6, 13, 3.2)] };
+  }
+
+  /** The reflection for one step between day and night, made once and kept. */
+  private reflection(step: number): THREE.WebGLRenderTarget {
+    const kept = this.envs[step];
+    if (kept) return kept;
+    const night = step / DUSKS;
+    const { scene, sky, panels } = this.room;
+    setPaletteNight(night);
+    sky.a.value.copy(palette.haze);
+    sky.b.value.copy(palette.top);
+    sky.c.value.copy(palette.shallow);
+    sky.d.value.copy(palette.deep);
+    for (const p of panels) p.color.copy(palette.sun).multiplyScalar(p.light * (1 - night * 0.35));
+    setPaletteNight(this.night);
+    return (this.envs[step] = this.pmrem.fromScene(scene, 0.03, 0.1, 100, { size: 128 }));
+  }
+
+  private relight() {
+    this.scene.environment = this.reflection(Math.round(this.night * DUSKS)).texture;
+  }
+
+  /** Make the other reflections between frames, so that nightfall has nothing left to build. */
+  private prepareDusk() {
+    let step = 0;
+    const next = () => {
+      if (this.gone || step > DUSKS) return;
+      this.reflection(step++);
+      idle(next);
+    };
+    idle(next);
   }
 
   resize(w: number, h: number) {
     this.size = { w, h };
     const cap = Math.sqrt(4_600_000 / Math.max(1, w * h));
-    this.dpr = Math.min(window.devicePixelRatio || 1, 2, cap);
+    this.full = Math.min(window.devicePixelRatio || 1, 2, cap);
     this.applySize();
   }
 
   private applySize() {
     const { w, h } = this.size;
-    this.renderer.setPixelRatio(this.dpr);
+    const dpr = Math.max(Math.min(0.85, this.full), this.full * this.share);
+    this.renderer.setPixelRatio(dpr);
     this.renderer.setSize(w, h, false);
     this.camera.aspect = w / h;
-    const pw = Math.round(w * this.dpr);
-    const ph = Math.round(h * this.dpr);
+    const pw = Math.round(w * dpr);
+    const ph = Math.round(h * dpr);
     this.water.uniforms.uRes.value.set(pw, ph);
     this.rtReflect.setSize(Math.round(pw / 2), Math.round(ph / 2));
     this.rtRefract.setSize(Math.round(pw / 1.5), Math.round(ph / 1.5));
@@ -249,6 +322,17 @@ export class Stage {
   project(x: number, y: number, z: number): { x: number; y: number; behind: boolean } {
     this.tmp.set(x, y, z).project(this.camera);
     return { x: (this.tmp.x * 0.5 + 0.5) * this.size.w, y: (-this.tmp.y * 0.5 + 0.5) * this.size.h, behind: this.tmp.z > 1 };
+  }
+
+  /** Pixels per unit of the scene at a point. */
+  zoomAt(x: number, y: number, z: number): number {
+    const d = this.tmp.set(x, y, z).applyMatrix4(this.camera.matrixWorldInverse).z;
+    return this.size.h / (2 * Math.tan((this.camera.fov * Math.PI) / 360) * Math.max(0.5, -d));
+  }
+
+  /** The point of the water under a point of the page, in CSS pixels. */
+  under(px: number, py: number): THREE.Vector3 | null {
+    return this.waterAt((px / this.size.w) * 2 - 1, 1 - (py / this.size.h) * 2);
   }
 
   /** Where the pointer touches the water, or null. */
@@ -292,14 +376,27 @@ export class Stage {
     Object.assign(this.cur, this.view);
   }
 
-  frame(dt: number, raw = dt) {
-    // if the machine cannot keep up, give away pixels before smoothness
-    this.slow = raw > 1 / 42 && raw < 0.2 ? this.slow + 1 : Math.max(0, this.slow - 0.5);
-    if (this.slow > 45 && this.dpr > 0.9) {
-      this.dpr = Math.max(0.85, this.dpr * 0.82);
-      this.slow = 0;
-      this.applySize();
+  /**
+   * If the machine cannot keep up, give away pixels before smoothness. A phone saving its battery
+   * is held at 30 frames whatever is drawn, so when two steps down buy nothing the pixels come back.
+   */
+  private keepUp(raw: number) {
+    if (this.fixed || raw >= 0.2) return;
+    this.slow = raw > 1 / 42 ? this.slow + 1 : Math.max(0, this.slow - 0.5);
+    if (this.slow <= 24) return;
+    this.slow = 0;
+    if (this.steps === 2) {
+      this.share = 1;
+      this.fixed = true;
+    } else {
+      this.steps++;
+      this.share *= 0.8;
     }
+    this.applySize();
+  }
+
+  frame(dt: number, raw = dt) {
+    this.keepUp(raw);
     this.time += dt;
     const t = this.time;
     this.director?.(dt, t);
@@ -314,6 +411,7 @@ export class Stage {
 
     this.chain.update(dt, t, this.ripples, (x, z, s) => this.drops.splash(x, z, s));
     for (const v of this.vessels) v.update(dt, t, this.ripples, this.sun, this.opts.reduced ? 0.25 : 1);
+    if (this.words.above > 0.002) this.lettering?.above.part(dt, this.placed, this.vessels);
     this.drops.update(dt, this.ripples);
     this.ripples.step(dt);
     this.water.uniforms.uRipple.value = this.ripples.texture;
@@ -331,32 +429,44 @@ export class Stage {
     this.camera.lookAt(c.lx + this.swayCur.x * 0.12, c.ly, c.lz);
     this.camera.updateProjectionMatrix();
     this.camera.updateMatrixWorld();
+    this.settled?.();
 
     this.focus.set(0, 0, m0(c.lz));
     this.water.uniforms.uFocus.value.set(0, this.focus.z);
     const m = this.map;
     this.water.uniforms.uMap.value = m;
-    this.water.uniforms.uHazeR.value.set(12 + m * 250, 66 + m * 480);
+    this.water.uniforms.uQuiet.value = damp(this.water.uniforms.uQuiet.value, this.quiet, 2.2, dt);
+    this.water.uniforms.uHazeR.value.set(12 + m * 560, 66 + m * 900);
     this.water.uniforms.uWordsOn.value = this.words.below;
     this.signMat.opacity = this.words.above;
     if (this.sign) this.sign.visible = this.words.above > 0.002;
-    this.land.group.visible = m > 0.002;
+    this.chain.mesh.visible = m < 0.55;
+    if (this.land?.ready) {
+      this.land.group.visible = m > 0.002;
+      if (m > 0.002) {
+        this.land.set(this.night, m);
+        this.land.raise(Math.min(1, Math.max(0, (m - 0.35) / 0.6)));
+      }
+    }
     this.renderer.shadowMap.needsUpdate = false;
 
     this.key.castShadow = true;
     this.key.position.copy(this.sun).multiplyScalar(300);
     this.key.color.copy(palette.sun);
-    this.key.intensity = (2.5 - this.night * 1.3) * (1 - m * 0.3);
+    this.key.intensity = (2.5 - this.night * 1.3) * (1 - m * 0.12);
     this.fill.color.copy(palette.haze).lerp(white, m * (1 - this.night) * 0.9);
     this.fill.groundColor.copy(palette.shallow).lerp(white, m * (1 - this.night) * 0.7);
-    this.fill.intensity = (1.5 - this.night * 0.75) * (1 - m * 0.5);
+    this.fill.intensity = (1.5 - this.night * 0.75) * (1 - m * 0.62);
 
     this.front.intensity = (1.5 - this.night * 0.7) * (1 - m * 0.85);
-    this.chain.material.emissive.copy(palette.sun).multiplyScalar(this.night * (0.03 + m * 0.85));
+    this.chain.material.emissive.copy(palette.sun).multiplyScalar(this.night * (0.03 + m * 0.3));
     const lamps = this.water.uniforms.uLamp.value;
+    const hulls = this.water.uniforms.uHull.value;
     lamps.forEach((l, i) => {
       const v = this.vessels[i];
-      if (v) l.set(v.pos.x, v.pos.y, v.visible ? Math.max(0, 1 - v.lift) * (1 - m) : 0);
+      if (v) l.set(v.pos.x, v.pos.y, v.visible ? Math.max(0, 1 - v.lift) : 0);
+      // the direction of the keel, divided by the size of the boat
+      if (v) hulls[i]!.set(v.pos.x, v.pos.y, Math.sin(v.heading) / v.scale, Math.cos(v.heading) / v.scale);
       else l.set(0, 0, 0);
     });
 
@@ -406,22 +516,28 @@ export class Stage {
     // the picture
     passUniforms.uPass.value = PASS.main;
     camera.layers.set(0);
-    if (this.land.group.visible && !this.landShadow) {
-      g.shadowMap.needsUpdate = true;
-      this.landShadow = true;
-    }
     g.setRenderTarget(null);
     g.render(scene, camera);
   }
 
   dispose() {
+    this.gone = true;
     this.stop();
+    this.lettering?.above.dispose();
+    this.lettering?.below.texture.dispose();
+    this.land?.dispose();
     for (const v of [...this.vessels]) this.removeVessel(v);
     this.ripples.dispose();
     this.rtReflect.dispose();
     this.rtRefract.dispose();
     this.rtShadow.dispose();
-    this.envRT?.dispose();
+    this.tile.dispose();
+    for (const e of this.envs) e?.dispose();
+    this.room.scene.traverse((o) => {
+      if (!(o instanceof THREE.Mesh)) return;
+      o.geometry.dispose();
+      (o.material as THREE.Material).dispose();
+    });
     this.pmrem.dispose();
     this.renderer.dispose();
   }

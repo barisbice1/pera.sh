@@ -452,8 +452,8 @@ export class Story {
       }
       st.words.below = up;
       this.crew.forEach((v) => (v.visible = false));
-      if (tallHero) st.placeWords({ z: -6.4, width: 6.3 }, { z: 2.05, width: 4.75, stretch: 1.75 });
-      else st.placeWords({ z: -9, width: mix(15.4, 12.4, P / 0.6) }, { z: 1.62, width: mix(7.1, 6.2, P / 0.6), stretch: 1.8 });
+      if (tallHero) st.placeWords({ z: -6.4, width: 6.3, lean: 0, stretch: 1 }, { z: 2.05, width: 4.75, stretch: 1.75 });
+      else st.placeWords({ z: -9, width: mix(15.4, 12.4, P / 0.6), lean: 0, stretch: 1 }, { z: 1.62, width: mix(7.1, 6.2, P / 0.6), stretch: 1.8 });
     }
     this.demo.visible = s < 2.4;
     if (this.entering) {
