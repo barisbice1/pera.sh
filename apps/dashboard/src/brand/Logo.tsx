@@ -6,7 +6,7 @@ export function Mark({ className }: { className?: string }) {
     <svg viewBox="0 0 44 28" fill="none" className={cn("h-[1em] w-auto", className)} aria-hidden>
       <path d="M24.5 24.5H14A10.5 10.5 0 0 1 14 3.5h9a10.5 10.5 0 0 1 10 7.3" stroke="currentColor" strokeWidth="5" strokeLinecap="round" />
       <path d="M33 17.2a10.5 10.5 0 0 1-3 4.6" stroke="currentColor" strokeWidth="5" strokeLinecap="round" />
-      <path d="M19 14h22" stroke="currentColor" strokeWidth="5" strokeLinecap="round" />
+      <path className="mark-bar" d="M19 14h22" stroke="currentColor" strokeWidth="5" strokeLinecap="round" />
     </svg>
   );
 }
