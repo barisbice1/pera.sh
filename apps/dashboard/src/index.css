@@ -306,24 +306,6 @@ html.lenis body {
   animation: rise 0.4s var(--ease-out-soft);
 }
 
-/* Approved: the sheet folds itself back into a boat and leaves. Same seven corners, two shapes. */
-.sheet-fold {
-  clip-path: polygon(0% 0%, 25% 0%, 50% 0%, 75% 0%, 100% 0%, 100% 100%, 0% 100%);
-}
-.sheet-fold.is-boat {
-  clip-path: polygon(2% 40%, 31% 55%, 50% 8%, 69% 55%, 98% 40%, 79% 94%, 21% 94%);
-  transform: scale(0.26, 0.15);
-  opacity: 0;
-  transition:
-    clip-path 0.7s var(--ease-out-soft),
-    transform 0.8s var(--ease-out-soft),
-    opacity 0.18s 0.62s linear;
-}
-.sheet-fold.is-boat > * {
-  opacity: 0;
-  transition: opacity 0.16s;
-}
-
 @media (prefers-reduced-motion: reduce) {
   .mark-bar,
   .boat-button-paper,
@@ -333,8 +315,5 @@ html.lenis body {
   .dialog-veil,
   .dialog-body {
     animation: none !important;
-  }
-  .sheet-fold {
-    transition: none !important;
   }
 }
