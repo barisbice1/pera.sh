@@ -313,7 +313,7 @@ export class Stage {
     this.water.uniforms.uNight.value = this.night;
 
     this.chain.update(dt, t, this.ripples, (x, z, s) => this.drops.splash(x, z, s));
-    for (const v of this.vessels) v.update(dt, t, this.ripples);
+    for (const v of this.vessels) v.update(dt, t, this.ripples, this.sun, this.opts.reduced ? 0.25 : 1);
     this.drops.update(dt, this.ripples);
     this.ripples.step(dt);
     this.water.uniforms.uRipple.value = this.ripples.texture;
