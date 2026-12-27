@@ -29,7 +29,9 @@
 :root {
   --bg: #f0f9f9;
   --surface: #ffffff;
-  --sunk: #e2f2f2;
+  --sunk: #e6f3f3;
+  --ground: #e0f0f0;
+  --lift: 0 1px 2px rgb(6 52 59 / 0.05), 0 14px 30px -22px rgb(6 52 59 / 0.38);
   --line: #cbe3e4;
   --line-strong: #9fc9cc;
   --ink: #06262b;
@@ -54,9 +56,11 @@
 /* Night: the same water without the sun. */
 .dark {
   --bg: #041619;
-  --surface: #082227;
-  --sunk: #020e11;
-  --line: #14363c;
+  --surface: #09262c;
+  --sunk: #041a1e;
+  --ground: #02100f;
+  --lift: 0 1px 0 rgb(255 255 255 / 0.03) inset;
+  --line: #173c43;
   --line-strong: #27555d;
   --ink: #e1f5f4;
   --ink-2: #a3c7c9;
@@ -81,6 +85,7 @@
   --color-bg: var(--bg);
   --color-surface: var(--surface);
   --color-sunk: var(--sunk);
+  --color-ground: var(--ground);
   --color-line: var(--line);
   --color-line-strong: var(--line-strong);
   --color-ink: var(--ink);
@@ -138,6 +143,23 @@
 /* Mona Sans draws its fixed-width figures in another style; keep the drawn ones. */
 number-flow-react {
   font-variant-numeric: normal !important;
+}
+
+/* What the dashboard is laid out on: one sheet per subject, on a darker table. */
+.panel {
+  border: 1px solid var(--line);
+  border-radius: 16px;
+  background: var(--surface);
+  box-shadow: var(--lift);
+}
+/* A request, on the paper it came on. */
+.slip {
+  border-radius: 16px;
+  background: var(--paper);
+  color: var(--paper-ink);
+  box-shadow:
+    0 0 0 1px rgb(6 52 59 / 0.09),
+    0 16px 30px -20px rgb(4 50 58 / 0.55);
 }
 
 /* Lenis */
@@ -246,17 +268,19 @@ html.lenis body {
   margin: -0.42em 0 0 -28%;
   transition: transform 0.55s cubic-bezier(0.5, 0.05, 0.15, 1);
 }
-.boat-button-dock svg:first-child {
-  transform: translateX(-190%) rotate(-14deg);
+.boat-button-dock .is-guest {
+  width: 60%;
+  margin: 0 0 0 -30%;
+  transform: translate(-190%, -50%) rotate(-40deg);
 }
 @media (hover: hover) {
   .boat-button:hover .boat-button-paper {
     clip-path: inset(0 0 0 0 round 11px);
   }
-  .boat-button:hover svg:first-child {
-    transform: none;
+  .boat-button:hover .is-guest {
+    transform: translate(0, -50%);
   }
-  .boat-button:hover svg:last-child {
+  .boat-button:hover .is-boat {
     transform: translateX(190%) rotate(12deg);
   }
 }
