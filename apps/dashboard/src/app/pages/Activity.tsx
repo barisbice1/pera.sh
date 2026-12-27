@@ -1,12 +1,9 @@
 import { useState } from "react";
 
-import { useOperations } from "@/lib/data";
-import { day } from "@/lib/format";
 import { cn } from "@/lib/utils";
-import { Button } from "@/ui/Button";
-import { PageHead, Skeleton } from "@/ui/kit";
+import { Page, PageHead } from "@/ui/kit";
 
-import { OperationList } from "../OperationList";
+import { OperationRows, Turner, usePages } from "../OperationList";
 
 const FILTERS: Array<{ id: string | undefined; label: string; empty: string }> = [
   { id: undefined, label: "Everything", empty: "Nothing has been asked yet." },
@@ -17,37 +14,27 @@ const FILTERS: Array<{ id: string | undefined; label: string; empty: string }> =
 
 export function Activity() {
   const [f, setF] = useState(0);
-  const q = useOperations(FILTERS[f]!.id);
-  const items = q.data?.pages.flatMap((p) => p.items) ?? [];
-  const days = [...new Set(items.map((o) => new Date(o.createdAt).toDateString()))];
+  const pages = usePages(FILTERS[f]!.id, 80, 8);
   return (
-    <>
+    <Page>
       <PageHead title="Activity" lead="Every request your assistants made, with what became of it. The ones your rules turned back say which rule." />
-      <div className="mb-7 flex flex-wrap gap-x-6 gap-y-2" role="tablist" aria-label="Filter">
-        {FILTERS.map((x, i) => (
-          <button key={x.label} type="button" role="tab" aria-selected={i === f} onClick={() => setF(i)} className={cn("relative py-1.5 text-[16px] font-[600] transition-colors", i === f ? "text-ink" : "text-ink-3 hover:text-ink")}>
-            {x.label}
-            <span className={cn("absolute inset-x-0 -bottom-px h-[2.5px] origin-left rounded-full bg-turquoise transition-transform duration-300 ease-out-soft", i === f ? "scale-x-100" : "scale-x-0")} />
-          </button>
-        ))}
-      </div>
-      {q.isPending ? (
-        <Skeleton className="h-80" />
-      ) : !items.length ? (
-        <OperationList items={[]} empty={FILTERS[f]!.empty} />
-      ) : (
-        days.map((d) => (
-          <section key={d} className="mb-9">
-            <h2 className="mb-2 text-[16px] font-[660]">{d === new Date().toDateString() ? "Today" : day(d)}</h2>
-            <OperationList items={items.filter((o) => new Date(o.createdAt).toDateString() === d)} empty="" />
-          </section>
-        ))
-      )}
-      {q.hasNextPage && (
-        <Button look="line" onClick={() => void q.fetchNextPage()} disabled={q.isFetchingNextPage}>
-          {q.isFetchingNextPage ? "Loading" : "Show older"}
-        </Button>
-      )}
-    </>
+      <section className="panel flex min-h-0 flex-1 flex-col overflow-clip">
+        <div className="flex items-center gap-4 border-b border-line pr-3 pl-5 sm:pl-6">
+          <div className="flex min-w-0 flex-1 gap-x-6 overflow-x-auto [scrollbar-width:none]" role="tablist" aria-label="Filter">
+            {FILTERS.map((x, i) => (
+              <button key={x.label} type="button" role="tab" aria-selected={i === f} onClick={() => setF(i)} className={cn("relative h-14 shrink-0 text-[15.5px] font-[620] whitespace-nowrap transition-colors", i === f ? "text-ink" : "text-ink-3 hover:text-ink")}>
+                {x.label}
+                <span className={cn("absolute inset-x-0 bottom-0 h-[3px] origin-left bg-turquoise transition-transform duration-300 ease-out-soft", i === f ? "scale-x-100" : "scale-x-0")} />
+              </button>
+            ))}
+          </div>
+          <Turner p={pages} className="max-sm:hidden" />
+        </div>
+        <div className="min-h-0 flex-1">
+          <OperationRows wide p={pages} empty={FILTERS[f]!.empty} />
+        </div>
+        <Turner p={pages} className="justify-center border-t border-line py-1.5 sm:hidden" />
+      </section>
+    </Page>
   );
 }
