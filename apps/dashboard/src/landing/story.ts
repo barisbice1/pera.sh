@@ -158,6 +158,7 @@ export class Story {
     this.demo.place(WAIT.x - 4, -17, 0.4);
     this.arrive();
     stage.addLand(window.innerWidth < 700);
+    stage.addHoard({ w: 6.4, l: 5.4, r: 0.225, spread: 1.9 }).set(this.money, true);
     stage.director = (dt, t) => this.tick(dt, t);
     stage.settled = () => {
       if (!this.onCard) return;
@@ -274,6 +275,14 @@ export class Story {
     this.turnAway();
   }
 
+  /** You signed, so now it moves: a coin of what is paid leaves the floor, and what comes back sinks to it. */
+  private spend(note: Note) {
+    const m = this.money;
+    m[note.out] = Math.max(8, m[note.out] - 1);
+    if (note.back) m[note.back] = Math.min(40, m[note.back] + 1);
+    this.stage.hoard?.set(m);
+  }
+
   /** Off along the chain and out of the picture, clear of the letters behind it. */
   private turnAway() {
     this.demo.restHeading = null;
@@ -324,8 +333,16 @@ export class Story {
         this.demo.restHeading = null;
         this.demo.sailTo(-0.7, 19, 3.1);
       }
-      if (this.demo.pos.y > 1.2) ui.set({ phase: "passed" });
+      if (this.demo.pos.y > 1.2) {
+        ui.set({ phase: "passed" });
+        this.owed = r.note ?? null;
+      }
     } else if (phase === "passed") {
+      // once the boat no longer hides it
+      if (this.owed && this.demo.pos.y > 6.5) {
+        this.spend(this.owed);
+        this.owed = null;
+      }
       if (this.demo.pos.y > 14) this.next();
     } else if (phase === "refused") {
       if (this.since > 2.2 && this.demo.restHeading !== null) this.turnAway();
@@ -391,6 +408,11 @@ export class Story {
     const s = this.s;
     this.aim(s);
     const P = this.portrait;
+    if (st.hoard) {
+      st.hoard.at.set(mix(0.2, 0, P), mix(1.75, 3.3, P));
+      // further on the page writes on this water, and coins under writing make neither easier to read
+      st.hoard.on = 1 - span(s, 1.3, 1.95);
+    }
     const act = Math.floor(s);
     const p = s - act;
     ui.set({ act });
@@ -653,6 +675,9 @@ export class Story {
   }
 
   private haunting = false;
+  /** what lies on the floor of the harbour, in coins */
+  private money = { USDC: 26, XLM: 22 };
+  private owed: Note | null = null;
   /** how present the writing on the open sheet is */
   private ink = 0;
   private turn: Array<{ state: "leave" | "come" | "wait"; wait: number; side: number }> = [];
