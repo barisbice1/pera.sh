@@ -1,9 +1,10 @@
 import { ArrowLeft, CaretDown } from "@phosphor-icons/react";
-import { AnimatePresence, motion, useIsPresent, useReducedMotion } from "motion/react";
+import { AnimatePresence, motion, useIsPresent, usePresenceData, useReducedMotion } from "motion/react";
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { Link, useNavigate, useParams } from "react-router-dom";
 
-import { RequestMark } from "@/brand/coins";
+import { moneyIn, RequestMark } from "@/brand/coins";
+import { Stamp } from "@/brand/Stamp";
 import type { Approval } from "@/lib/api";
 import { isOpen, useAnswered, useApproval, useMe, usePending } from "@/lib/data";
 import { ago, amount, assetCode, clock, day, ruleWords, short, TOOL_NAME, until } from "@/lib/format";
@@ -120,11 +121,18 @@ const LOOK: Partial<Record<Approval["status"], { title: string; text: string }>>
 
 const STEP: Record<string, string> = { approve: "allow the bridge to take the amount", burn: "send it across", payment: "pay", swap: "swap" };
 
+/** How long a signed sheet stays, in seconds, for the stamp to come down and be seen. */
+const STAMPED = 0.8;
+
 /** How a sheet comes and goes: up from under the one before it, and off to the side you answered to. */
 const DEAL = {
   in: (way: number) => ({ opacity: way ? 1 : 0, y: way ? 9 : 0, scale: way ? 0.98 : 1 }),
   rest: { opacity: 1, x: 0, y: 0, scale: 1, rotate: 0, transition: { duration: 0.45, ease: [0.22, 1, 0.36, 1] as const } },
-  out: (way: number) => (way ? { opacity: 0, x: `${way * 62}%`, y: 26, rotate: way * 7, transition: { duration: 0.46, ease: [0.4, 0, 0.7, 0.4] as const, opacity: { duration: 0.2, delay: 0.26 } } } : { opacity: 0, transition: { duration: 0.16 } }),
+  out: (way: number) => {
+    if (!way) return { opacity: 0, transition: { duration: 0.16 } };
+    const delay = way > 0 ? STAMPED : 0;
+    return { opacity: 0, x: `${way * 62}%`, y: 26, rotate: way * 7, transition: { delay, duration: 0.46, ease: [0.4, 0, 0.7, 0.4] as const, opacity: { duration: 0.2, delay: delay + 0.26 } } };
+  },
 };
 
 /**
@@ -148,7 +156,8 @@ export function ApprovalPage() {
   const next = (at >= 0 ? pile[at + 1] : undefined) ?? pile.find((x) => x.id !== id);
   // answered while it lay here, not opened from a list later on
   const answered = !!a && lay.current === id && (a.status === "succeeded" || a.status === "rejected");
-  if (answered) way.current = a.status === "succeeded" ? 1 : -1;
+  // the last one signed does not leave: it stays where it is and gets its stamp
+  if (answered) way.current = a.status === "rejected" ? -1 : next ? 1 : 0;
   const turning = answered && !!next;
   const top = turning ? next : a;
 
@@ -156,9 +165,11 @@ export function ApprovalPage() {
     if (open) lay.current = id;
   }, [open, id]);
   useLayoutEffect(() => {
+    if (answered) window.scrollTo({ top: 0 });
+  }, [answered]);
+  useLayoutEffect(() => {
     if (!turning) return;
     setBefore(a);
-    window.scrollTo({ top: 0 });
     go(`/approvals/${next.id}`, { replace: true });
   }, [turning, a, next, go]);
 
@@ -206,7 +217,7 @@ export function ApprovalPage() {
           {under > 0 && <span aria-hidden className="slip absolute inset-x-[2%] -bottom-[9px] h-20 opacity-80" />}
           <AnimatePresence initial={false} custom={still ? 0 : way.current}>
             <Paper key={`${top.id}${waits ? "" : " end"}`} name={top.card.title} way={still ? 0 : way.current}>
-              {waits ? <Ask a={top} after={!still && way.current !== 0} /> : <End a={top} next={pile.find((x) => x.id !== top.id)?.id} />}
+              {waits ? <Ask a={top} after={still ? 0 : way.current} /> : <End a={top} fresh={answered} next={pile.find((x) => x.id !== top.id)?.id} />}
             </Paper>
           </AnimatePresence>
         </div>
@@ -237,7 +248,7 @@ function Paper({ name, way, children }: { name: string; way: number; children: R
       initial="in"
       animate="rest"
       exit="out"
-      className={cn("slip grid rounded-[20px]! max-lg:p-6 max-lg:sm:p-9 lg:h-full lg:min-h-0 lg:grid-cols-[minmax(0,1fr)_minmax(0,1.02fr)] lg:grid-rows-[minmax(0,1fr)_auto]", here ? "z-1" : "z-2")}
+      className={cn("slip relative grid rounded-[20px]! max-lg:p-6 max-lg:sm:p-9 lg:h-full lg:min-h-0 lg:grid-cols-[minmax(0,1fr)_minmax(0,1.02fr)] lg:grid-rows-[minmax(0,1fr)_auto]", here ? "z-1" : "z-2")}
     >
       {children}
     </motion.article>
@@ -246,16 +257,19 @@ function Paper({ name, way, children }: { name: string; way: number; children: R
 
 /** A request that waits. On the left what is asked and your answer, on the right everything pera
  *  found in it. On a phone the two follow each other. */
-function Ask({ a, after }: { a: Approval; after: boolean }) {
+function Ask({ a, after }: { a: Approval; after: number }) {
   const me = useMe().data;
   const now = useNow();
   const here = useIsPresent();
   const { stage, error, busyWith, changed, approve, reject } = useApprove(a, me?.wallet.address);
   const [did, setDid] = useState<"sign" | "reject">("sign");
+  /** which way it goes, once it does */
+  const leaving = (usePresenceData() as number | undefined) ?? 0;
+  const signed = !here && leaving > 0;
   // while the sheet before it is still on top, a click meant for that one must not answer this one
   const [clear, setClear] = useState(!after);
   useEffect(() => {
-    const id = window.setTimeout(() => setClear(true), after ? 550 : 0);
+    const id = window.setTimeout(() => setClear(true), after ? (after > 0 ? STAMPED + 0.55 : 0.55) * 1000 : 0);
     return () => window.clearTimeout(id);
     // eslint-disable-next-line react-hooks/exhaustive-deps -- only how it came matters
   }, []);
@@ -279,7 +293,9 @@ function Ask({ a, after }: { a: Approval; after: boolean }) {
         ))}
       </div>
       <Found a={a} />
-      <div className="pt-6 lg:px-9 lg:pb-7">
+      {signed && <Stamp coin={moneyIn(a.tool, c.outflows)?.out} className="absolute top-36 right-4 z-1 w-[150px] lg:top-auto lg:right-auto lg:bottom-6 lg:left-[36%] lg:-ml-[84px] lg:w-[168px]" />}
+      {/* answered, so what asked for an answer makes room for the stamp */}
+      <div className={cn("pt-6 transition-opacity duration-150 lg:px-9 lg:pb-7", signed && "lg:opacity-0")}>
         {changed && <p className="mb-4 border-l-[3px] border-[#b93a24] pl-3 text-[15.5px] leading-snug font-[600]">This request changed since you opened it. Read it again before you sign.</p>}
         {steps > 1 && (
           <p className="mb-3 text-[15px] text-paper-2">
@@ -327,7 +343,7 @@ function Ask({ a, after }: { a: Approval; after: boolean }) {
 }
 
 /** What became of a request. */
-function End({ a, next }: { a: Approval; next?: string }) {
+function End({ a, next, fresh }: { a: Approval; next?: string; fresh: boolean }) {
   const end = LOOK[a.status];
   const link = "text-[16px] font-[640] underline underline-offset-4";
   return (
@@ -337,6 +353,7 @@ function End({ a, next }: { a: Approval; next?: string }) {
         <h1 className="font-display text-[clamp(34px,5vw,52px)] leading-[0.98] font-[740] tracking-[-0.035em]">{end?.title}</h1>
         <p className="mt-3 max-w-[27em] text-[17px] leading-[1.45] text-pretty">{end?.text}</p>
         {a.result?.error?.message && <p className="mt-2 text-[16px] font-[600]">{a.result.error.message}</p>}
+        {a.status === "succeeded" && <Stamp coin={moneyIn(a.tool, a.card.outflows)?.out} fresh={fresh} delay={0.25} className="mt-6 ml-2 w-[168px]" />}
       </div>
       <div className="min-h-0 max-lg:mt-6 lg:col-start-2 lg:row-span-2 lg:row-start-1 lg:overflow-y-auto lg:border-l lg:border-paper-line lg:px-9 lg:pt-5 lg:pb-8">
         <dl className="text-[16px] max-lg:border-t max-lg:border-paper-line">
