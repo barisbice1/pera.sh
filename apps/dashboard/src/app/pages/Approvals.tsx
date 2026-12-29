@@ -1,6 +1,6 @@
 import { ArrowLeft, CaretDown } from "@phosphor-icons/react";
 import { AnimatePresence, motion, useIsPresent, useReducedMotion } from "motion/react";
-import { useLayoutEffect, useRef, useState } from "react";
+import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { Link, useNavigate, useParams } from "react-router-dom";
 
 import { RequestMark } from "@/brand/coins";
@@ -206,7 +206,7 @@ export function ApprovalPage() {
           {under > 0 && <span aria-hidden className="slip absolute inset-x-[2%] -bottom-[9px] h-20 opacity-80" />}
           <AnimatePresence initial={false} custom={still ? 0 : way.current}>
             <Paper key={`${top.id}${waits ? "" : " end"}`} name={top.card.title} way={still ? 0 : way.current}>
-              {waits ? <Ask a={top} /> : <End a={top} next={pile.find((x) => x.id !== top.id)?.id} />}
+              {waits ? <Ask a={top} after={!still && way.current !== 0} /> : <End a={top} next={pile.find((x) => x.id !== top.id)?.id} />}
             </Paper>
           </AnimatePresence>
         </div>
@@ -246,13 +246,20 @@ function Paper({ name, way, children }: { name: string; way: number; children: R
 
 /** A request that waits. On the left what is asked and your answer, on the right everything pera
  *  found in it. On a phone the two follow each other. */
-function Ask({ a }: { a: Approval }) {
+function Ask({ a, after }: { a: Approval; after: boolean }) {
   const me = useMe().data;
   const now = useNow();
   const here = useIsPresent();
   const { stage, error, busyWith, changed, approve, reject } = useApprove(a, me?.wallet.address);
   const [did, setDid] = useState<"sign" | "reject">("sign");
-  const busy = stage !== "idle" || !here;
+  // while the sheet before it is still on top, a click meant for that one must not answer this one
+  const [clear, setClear] = useState(!after);
+  useEffect(() => {
+    const id = window.setTimeout(() => setClear(true), after ? 550 : 0);
+    return () => window.clearTimeout(id);
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- only how it came matters
+  }, []);
+  const busy = stage !== "idle" || !here || !clear;
   const steps = a.card.steps.length;
   const c = a.card;
   return (
