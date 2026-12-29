@@ -5,6 +5,7 @@ import { useEffect, useRef, useState, type ReactNode, type RefObject } from "rea
 import { Link, useNavigate } from "react-router-dom";
 
 import { AgentLogo } from "@/brand/agents";
+import { Stamp } from "@/brand/Stamp";
 import { useTheme } from "@/lib/theme";
 import { TESTS_URL } from "@/lib/links";
 import { cn } from "@/lib/utils";
@@ -245,12 +246,19 @@ function Slip({ story }: { story: RefObject<Story | null> }) {
   const phase = useUi((s) => s.phase);
   const r = REQUESTS[useUi((s) => s.request)]!;
   const asking = phase === "waiting";
+  const signed = phase === "opening" || phase === "passed";
   const say = phase === "arriving" ? null : phase === "opening" ? "You signed. The chain is going down." : phase === "passed" ? r.done : phase === "rejected" ? "Turned back. Nothing was signed." : phase === "refused" ? r.refused : null;
   return (
     <div className="order-1 w-full md:order-2 md:w-[410px] md:min-w-0 short:w-[430px] short:shrink-0" aria-live="polite">
       <AnimatePresence mode="popLayout" initial={false}>
         {phase !== "arriving" && (
-          <motion.div key={r.title} initial={{ opacity: 0, y: 26, rotateX: -24 }} animate={{ opacity: 1, y: 0, rotateX: 0 }} exit={{ opacity: 0, y: -18 }} transition={soft} style={{ transformPerspective: 900, transformOrigin: "50% 0%" }} className="rounded-[20px] bg-paper p-4 text-paper-ink sm:p-5 short:grid short:grid-cols-[1fr_auto] short:items-center short:gap-x-4 short:px-4 short:py-2.5 shadow-[0_18px_40px_-18px_rgba(4,50,58,.55)]">
+          <motion.div key={r.title} initial={{ opacity: 0, y: 26, rotateX: -24 }} animate={{ opacity: 1, y: 0, rotateX: 0 }} exit={{ opacity: 0, y: -18 }} transition={soft} style={{ transformPerspective: 900, transformOrigin: "50% 0%" }} className="relative rounded-[20px] bg-paper p-4 text-paper-ink sm:p-5 short:grid short:grid-cols-[1fr_auto] short:items-center short:gap-x-4 short:px-4 short:py-2.5 shadow-[0_18px_40px_-18px_rgba(4,50,58,.55)]">
+            {signed && (
+              // a stamp may run over the edge of the paper, the ink may not
+              <span className="absolute inset-0 overflow-hidden rounded-[inherit]">
+                <Stamp coin={r.note?.out} className="absolute top-1/2 -right-5 -mt-[46px] w-[92px] max-[380px]:-right-6 max-[380px]:w-[82px] sm:right-3 sm:-mt-[54px] sm:w-[108px] short:right-2 short:-mt-[43px] short:w-[86px]" />
+              </span>
+            )}
             <p className="flex items-center gap-2 text-[14px] font-[560] text-paper-2">
               <AgentLogo name={r.agent} className="size-[18px] text-paper-ink" />
               {phase === "refused" ? `${r.agent} tried to` : `${r.agent} asks to`}
@@ -282,7 +290,7 @@ function Slip({ story }: { story: RefObject<Story | null> }) {
                   </div>
                 </motion.div>
               ) : (
-                <motion.p key={phase} initial={{ opacity: 0, y: 8 }} animate={{ opacity: 1, y: 0 }} exit={{ opacity: 0 }} transition={{ duration: 0.25 }} className="mt-2 text-[15px] leading-snug text-paper-2 short:col-start-2 short:row-span-2 short:row-start-1 short:mt-0 short:w-[190px] short:text-[13px]">
+                <motion.p key={phase} initial={{ opacity: 0, y: 8 }} animate={{ opacity: 1, y: 0 }} exit={{ opacity: 0 }} transition={{ duration: 0.25 }} className={cn("mt-2 text-[15px] leading-snug text-paper-2 short:col-start-2 short:row-span-2 short:row-start-1 short:mt-0 short:w-[190px] short:text-[13px]", signed && "max-[380px]:pr-14 short:w-[214px] short:pr-[86px]")}>
                   {say}
                 </motion.p>
               )}
