@@ -4,9 +4,11 @@ import { useEffect, useRef, useState } from "react";
 
 import { moneyIn } from "@/brand/coins";
 import type { Approval } from "@/lib/api";
-import { assetCode, amount, TOOL_NAME } from "@/lib/format";
+import { assetCode, amount, num, TOOL_NAME, USDC } from "@/lib/format";
+import { useMe } from "@/lib/data";
 import { useTheme } from "@/lib/theme";
 import { cn } from "@/lib/utils";
+import { coinsFor } from "@/scene/hoard";
 import { Stage } from "@/scene/stage";
 import type { Vessel } from "@/scene/vessel";
 
@@ -20,6 +22,9 @@ export function hull(a: Approval): string {
   if (a.tool !== "sign" && a.tool !== "write" && out) return `${amount(out[1], 4)} ${assetCode(out[0])}`;
   return TOOL_NAME[a.tool].toLowerCase();
 }
+
+/** What was on the floor when the harbour was last seen, so that what changed since then can be watched. */
+let lay: { USDC: number; XLM: number } | null = null;
 
 interface Tag {
   id: string;
@@ -94,6 +99,10 @@ export function Harbour({ open, down, fate, onPick, className, children }: { ope
   const [ready, setReady] = useState(false);
   const { theme } = useTheme();
   const again = useRef(() => {});
+  // the wallet's own balance, in coins: one hundred XLM count as much as one USDC
+  const me = useMe().data;
+  const usdc = me ? coinsFor(num(me.balances?.classic.find((b) => b.asset === USDC.sac)?.amount)) : -1;
+  const xlm = me ? coinsFor(num(me.balances?.xlm), 100) : -1;
   const latest = useRef({ open, fate, down });
   latest.current = { open, fate, down };
 
@@ -135,6 +144,8 @@ export function Harbour({ open, down, fate, onPick, className, children }: { ope
     }, el.clientWidth < 640 ? NARROW : el.clientWidth < 960 ? MIDDLE : BERTHS);
     boats.current = b;
     b.down = latest.current.down;
+    stage.addHoard({ w: 9, l: 6, r: 0.31, spread: 2.9 });
+    if (lay) stage.hoard!.set(lay, true);
     const measure = () => {
       half.clear();
       words = { right: 0, bottom: 0 };
@@ -155,6 +166,7 @@ export function Harbour({ open, down, fate, onPick, className, children }: { ope
       const wide = r.width / r.height > 1.9;
       stage.resize(r.width, r.height);
       Object.assign(stage.view, wide ? { x: 0, y: 4.2, z: 13, lx: 0, ly: 1.5, lz: -2, fov: 25 } : { x: 0, y: 5.2, z: 14, lx: 0, ly: 1.7, lz: -2, fov: 32 });
+      stage.hoard!.at.set(0, wide ? -1.55 : 0.1);
       stage.cut();
     };
     layout();
@@ -194,6 +206,17 @@ export function Harbour({ open, down, fate, onPick, className, children }: { ope
     b.sync(open, fate);
     again.current();
   }, [open, down, fate]);
+
+  useEffect(() => {
+    const hoard = boats.current?.stage.hoard;
+    if (!hoard || usdc < 0) return;
+    const now = { USDC: usdc, XLM: xlm };
+    if (!lay) hoard.set(now, true);
+    // give the page a moment to appear before anything moves in it
+    const id = lay ? window.setTimeout(() => hoard.set(now), 900) : 0;
+    lay = now;
+    return () => window.clearTimeout(id);
+  }, [usdc, xlm]);
 
   useEffect(() => {
     if (boats.current) boats.current.stage.nightTarget = theme === "dark" ? 1 : 0;
