@@ -7,6 +7,7 @@ import shoreUrl from "@/assets/shore.png";
 import { Chain } from "./chain";
 import type { Slip } from "./boat";
 import { Drops } from "./drops";
+import { Hoard } from "./hoard";
 import { Land } from "./land";
 import { palette, setPaletteNight } from "./palette";
 import { PASS, passUniforms, withPasses } from "./passes";
@@ -47,6 +48,8 @@ export class Stage {
   readonly ripples: Ripples;
   /** The map of the Golden Horn; only a page that shows it asks for it. */
   land: Land | null = null;
+  /** The money the chain is there for; only a page that shows it asks for it. */
+  hoard: Hoard | null = null;
   readonly vessels: Vessel[] = [];
   readonly sun = new THREE.Vector3(-0.44, 0.76, -0.5).normalize();
   /** Where the camera is being asked to be. */
@@ -166,6 +169,17 @@ export class Stage {
     if (i >= 0) this.vessels.splice(i, 1);
     this.scene.remove(v.boat.group);
     v.boat.dispose();
+  }
+
+  /** Money on the floor of the harbour. */
+  addHoard(size: Hoard["size"]): Hoard {
+    const h = (this.hoard = new Hoard(this.renderer, size, this.opts.dense ?? this.size.w > 700));
+    this.water.uniforms.uCoins.value = h.texture;
+    h.onSurface = (x, z) => {
+      this.ripples.poke(x, z, 0.2, 0.05);
+      this.drops.splash(x, z, 0.12);
+    };
+    return h;
   }
 
   /** Build the map in the gaps between frames, then draw it once out of sight so that showing it costs nothing. */
@@ -430,6 +444,11 @@ export class Stage {
     this.chain.update(dt, t, this.ripples, (x, z, s) => this.drops.splash(x, z, s));
     for (const v of this.vessels) if (v.visible || v.boat.group.visible) v.update(dt, t, this.ripples, this.sun, this.opts.reduced ? 0.25 : 1);
     if (this.words.above > 0.002) this.lettering?.above.part(dt, this.placed, this.vessels);
+    if (this.hoard && this.map < 0.9) {
+      this.hoard.update(this.opts.reduced ? 9 : dt);
+      this.hoard.frame(this.water.uniforms.uHoard.value);
+      this.water.uniforms.uHoardOn.value = this.hoard.on;
+    }
     this.drops.update(dt, this.ripples);
     this.ripples.step(dt);
     this.water.uniforms.uRipple.value = this.ripples.texture;
@@ -544,6 +563,7 @@ export class Stage {
     this.lettering?.above.dispose();
     this.lettering?.below.texture.dispose();
     this.land?.dispose();
+    this.hoard?.dispose();
     for (const v of [...this.vessels]) this.removeVessel(v);
     this.ripples.dispose();
     this.rtReflect.dispose();

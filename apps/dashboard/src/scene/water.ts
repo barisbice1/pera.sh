@@ -41,6 +41,9 @@ uniform float uWordsOn;
 uniform vec3 uInk;
 uniform vec3 uLamp[6];
 uniform vec4 uHull[6];
+uniform sampler2D uCoins;
+uniform vec4 uHoard;
+uniform float uHoardOn;
 varying vec3 vW;
 varying float vH;
 ${WAVES_GLSL}
@@ -124,6 +127,17 @@ void main() {
     // sand: ribs left by the current, and grain
     float ribs = texture2D(uTile, fp * vec2(0.11, 0.42)).a * 0.6 + texture2D(uTile, mat2(0.66, 0.75, -0.75, 0.66) * fp * 0.37).a * 0.4;
     floorCol *= 1.0 + (ribs - 0.5) * 0.34 * close;
+    // the coins lie on the sand. They are small, so the waves may only bend them a little
+    if (uHoard.z > 0.0) {
+      vec2 lens = g * 0.55 + rg * 0.8 + m * 0.022;
+      vec3 S = refract(-V, normalize(vec3(-lens.x, 1.0, -lens.y)), 0.752);
+      vec2 cu = (p + S.xz / max(-S.y, 0.28) * depth - uHoard.xy) / uHoard.zw;
+      vec4 coin = texture2D(uCoins, clamp(vec2(cu.x, -cu.y) + 0.5, 0.0, 1.0));
+      coin *= uHoardOn;
+      // two metres of water take the red out of them and lay a little of their own colour over them
+      vec3 lit = coin.rgb * vec3(0.8, 0.98, 1.0) * (mix(0.86, 0.3, uNight) + uSunCol * light * mix(1.35, 0.42, uNight));
+      floorCol = floorCol * (1.0 - coin.a) + mix(lit, uShallow * coin.a, 0.1);
+    }
     floorCol = mix(floorCol, uDeep * mix(0.98, 0.7, uNight), sh * 0.55);
     // red is the first colour the water keeps for itself
     body = mix(floorCol, uDeep, 1.0 - exp(-max(path - 2.4, 0.0) * vec3(0.26, 0.165, 0.15)));
@@ -255,6 +269,10 @@ export function createWater(tex: WaterTextures, sun: THREE.Vector3, shadowMatrix
     uLamp: { value: Array.from({ length: 6 }, () => new THREE.Vector3()) },
     uHull: { value: Array.from({ length: 6 }, () => new THREE.Vector4()) },
     uFocus: { value: new THREE.Vector2() },
+    uCoins: { value: null as THREE.Texture | null },
+    /** where the coins lie on the floor and how much of it they cover; no width, no coins */
+    uHoard: { value: new THREE.Vector4() },
+    uHoardOn: { value: 1 },
   };
 
   // A grid that is fine around the chain and coarse toward the horizon.
