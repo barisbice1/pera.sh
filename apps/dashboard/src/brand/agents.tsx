@@ -1,6 +1,8 @@
 // The marks of the assistants pera can tell apart, drawn in one ink: on the page as an svg and
 // on a paper boat as part of its print. Shapes from LobeHub Icons (MIT); the marks belong to
 // their owners and only say who is asking.
+import type { CSSProperties } from "react";
+
 import claude from "@/assets/agents/claude.svg?raw";
 import codex from "@/assets/agents/codex.svg?raw";
 import grok from "@/assets/agents/grok.svg?raw";
@@ -29,11 +31,11 @@ export function stampMark(g: CanvasRenderingContext2D, mark: AgentMark, x: numbe
   g.restore();
 }
 
-export function AgentLogo({ name, className }: { name: string | undefined; className?: string }) {
+export function AgentLogo({ name, className, style }: { name: string | undefined; className?: string; style?: CSSProperties }) {
   const mark = markOf(name);
   if (!mark) return null;
   return (
-    <svg viewBox="0 0 24 24" fill="currentColor" fillRule="evenodd" className={className} aria-hidden>
+    <svg viewBox="0 0 24 24" fill="currentColor" fillRule="evenodd" className={className} style={style} aria-hidden>
       <path d={SHAPES[mark]} />
     </svg>
   );
