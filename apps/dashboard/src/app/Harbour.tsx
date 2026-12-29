@@ -2,6 +2,7 @@
 // Every waiting approval is a boat at the chain. The chain is down only while an auto grant runs.
 import { useEffect, useRef, useState } from "react";
 
+import { moneyIn } from "@/brand/coins";
 import type { Approval } from "@/lib/api";
 import { assetCode, amount, TOOL_NAME } from "@/lib/format";
 import { useTheme } from "@/lib/theme";
@@ -45,7 +46,7 @@ class Boats {
       const used = new Set([...this.at.values()].filter((b) => !b.leaving).map((b) => b.berth));
       const berth = this.berths.findIndex((_, i) => !used.has(i));
       if (berth < 0) continue;
-      const v = this.stage.addVessel({ title: hull(a), lines: [TOOL_NAME[a.tool]] });
+      const v = this.stage.addVessel({ title: hull(a), lines: [TOOL_NAME[a.tool]], note: moneyIn(a.tool, a.card.outflows) });
       const x = this.berths[berth]!;
       v.scale = this.berths === NARROW ? 1.05 : 1.35;
       v.place(x * 1.5, this.at.size ? -16 : -11 - berth * 2, 0);
