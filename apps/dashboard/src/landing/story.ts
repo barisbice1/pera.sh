@@ -9,6 +9,7 @@ import * as THREE from "three";
 
 import { markOf } from "@/brand/agents";
 import { SHEET_H, SHEET_W, type Slip } from "@/scene/boat";
+import type { Note } from "@/scene/note";
 import { letter, type Lettering } from "@/scene/sign";
 import { Stage, type View } from "@/scene/stage";
 import type { Vessel } from "@/scene/vessel";
@@ -96,7 +97,7 @@ function toView(s: Shot, v: View) {
 }
 
 /** What is printed on a boat: the request on the hull, and on the sail who sent it. */
-const slipFor = (o: { hull: string; agent: string }): Slip => ({ title: o.hull, lines: [o.agent], mark: markOf(o.agent) });
+const slipFor = (o: { hull: string; agent: string; note?: Note }): Slip => ({ title: o.hull, lines: [o.agent], mark: markOf(o.agent), note: o.note });
 /** From here on the hero is behind you. */
 const AWAY = 0.42;
 const FACING = new THREE.Quaternion().setFromAxisAngle(new THREE.Vector3(1, 0, 0), -Math.PI / 2);
