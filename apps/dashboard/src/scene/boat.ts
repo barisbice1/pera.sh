@@ -6,6 +6,7 @@ import { stampMark, type AgentMark } from "@/brand/agents";
 
 import { folded, KEEL_Y, LIP, PEAK, SHEET_H, SHEET_W, TIP_Z, TROUGH } from "./fold";
 import { paperFibre } from "./fibre";
+import { INK, noteBack, noteFace, type Note } from "./note";
 import { palette, paletteNight } from "./palette";
 import { withPasses } from "./passes";
 
@@ -16,14 +17,28 @@ export interface Slip {
   lines: string[];
   /** whose mark is printed on the sail */
   mark?: AgentMark | null;
+  /** the money it is folded from; without it the sheet is plain paper */
+  note?: Note | null;
 }
 
 const PRINT_W = 1024;
 const PRINT_H = 512;
 
+/** Where the words stand: the request on the hull, and on the sail who sent it. */
+function words(g: CanvasRenderingContext2D, slip: Slip, put: (text: string, x: number, y: number, size: number, max: number) => void) {
+  g.textAlign = "center";
+  g.textBaseline = "middle";
+  g.font = "780 134px 'Mona Sans Variable', sans-serif";
+  put(slip.title, PRINT_W / 2, PRINT_H * 0.148, 134, PRINT_W * 0.8);
+  slip.lines.forEach((l, i) => {
+    g.font = `${i ? 480 : 640} 38px 'Mona Sans Variable', sans-serif`;
+    put(l, PRINT_W / 2, PRINT_H * 0.625 + (slip.mark ? 86 : 0) + i * 46, 38, 300);
+  });
+}
+
 /**
- * What was printed on the sheet before it was folded. White is ink. The top half lands on
- * both sides of the hull, the bottom half on both faces of the sail.
+ * What was printed on the sheet before it was folded: the words in red, the engraving of a note
+ * in green. The top half lands on both sides of the hull, the bottom half on both faces of the sail.
  */
 function print(slip: Slip): THREE.CanvasTexture {
   const c = document.createElement("canvas");
@@ -32,25 +47,30 @@ function print(slip: Slip): THREE.CanvasTexture {
   const g = c.getContext("2d")!;
   g.fillStyle = "#000";
   g.fillRect(0, 0, PRINT_W, PRINT_H);
-  g.fillStyle = "#fff";
-  g.textAlign = "center";
-  g.textBaseline = "middle";
-  // ink creeps a hair into the paper
-  g.shadowColor = "#fff";
-  g.shadowBlur = 2.5;
-  g.font = "780 134px 'Mona Sans Variable', sans-serif";
-  g.fillText(slip.title, PRINT_W / 2, PRINT_H * 0.148, PRINT_W * 0.8);
-  g.shadowBlur = 1.5;
-  let y = PRINT_H * 0.625;
-  if (slip.mark) {
-    stampMark(g, slip.mark, PRINT_W / 2, y + 8, 92);
-    y += 86;
+  if (slip.note) {
+    const { out, back = out } = slip.note;
+    const mid = PRINT_H / 2;
+    g.drawImage(noteFace(out, PRINT_W, PRINT_H), 0, 0, PRINT_W, mid, 0, 0, PRINT_W, mid);
+    g.drawImage(noteFace(back, PRINT_W, PRINT_H), 0, mid, PRINT_W, mid, 0, mid, PRINT_W, mid);
+    g.globalCompositeOperation = "multiply";
+    g.fillStyle = "#0f0";
+    g.fillRect(0, 0, PRINT_W, PRINT_H);
+    // the engraving keeps clear of the words
+    g.globalCompositeOperation = "source-over";
+    g.strokeStyle = g.fillStyle = "#00e200";
+    g.lineJoin = "round";
+    words(g, slip, (text, x, y, size, max) => {
+      g.lineWidth = Math.min(26, size * 0.32);
+      g.strokeText(text, x, y, max);
+    });
+    g.globalCompositeOperation = "lighter";
   }
-  slip.lines.forEach((l, i) => {
-    g.font = `${i ? 480 : 640} 38px 'Mona Sans Variable', sans-serif`;
-    g.globalAlpha = i ? 0.75 : 0.9;
-    g.fillText(l, PRINT_W / 2, y + i * 46, 300);
-  });
+  g.fillStyle = "#f00";
+  // ink creeps a hair into the paper
+  g.shadowColor = "#f00";
+  g.shadowBlur = 2;
+  if (slip.mark) stampMark(g, slip.mark, PRINT_W / 2, PRINT_H * 0.625 + 8, 92);
+  words(g, slip, (text, x, y, _size, max) => g.fillText(text, x, y, max));
   const t = new THREE.CanvasTexture(c);
   t.anisotropy = 8;
   return t;
@@ -62,11 +82,13 @@ const f = (n: number) => n.toFixed(4);
 const HEAD = /* glsl */ `
 varying vec3 vB;
 varying vec2 vQ, vS;
-uniform sampler2D uPrint, uFibre;
-uniform vec3 uSunB, uInkCol;
+uniform sampler2D uPrint, uFibre, uBack;
+uniform vec3 uSunB, uInkCol, uOut, uIn;
+uniform float uNote;
 uniform vec4 uSea;
 uniform float uFold, uLit;
 float gFibre, gWet, gCrease;
+vec3 gGlow;
 // how much of the sun reaches a point of the boat, given what stands in between
 float sunAt(vec3 b, float q) {
   float open = 1.0;
@@ -139,13 +161,32 @@ function paper(uniforms: Record<string, THREE.IUniform>): THREE.MeshStandardMate
   bool hull = vQ.x > ${f(LIP)};
   vec2 pu = hull ? vec2(0.5 - side * vB.z / 2.3, 0.5 + 0.5 * clamp((vB.y - ${f(KEEL_Y + 0.05)}) / 0.62, 0.0, 1.0))
                  : vec2(0.5 - side * vB.z / 2.0, 0.5 * clamp((vB.y - 0.06) / 1.0, 0.0, 1.0));
-  if (hull || vQ.x < ${f(TROUGH)}) ink = texture2D(uPrint, clamp(pu, 0.002, 0.998)).r;
+  bool sail = vQ.x < ${f(TROUGH)};
+  vec2 plate = texture2D(uPrint, clamp(pu, 0.002, 0.998)).rg;
+  if (hull || sail) ink = plate.r;
   // ink cracks a little where the paper was creased
   ink *= gl_FrontFacing ? 0.94 - gFibre * 0.2 - 0.3 * min(gCrease, 1.0) : mix(0.075, 0.1, uFold);
   diffuseColor.rgb *= (0.95 + gFibre * 0.09) * (1.0 - mix(0.1, 0.07, uFold) * min(gCrease, 1.0));
   // held up to be read it is out of the water's green light
   diffuseColor.rgb *= mix(vec3(1.09, 0.985, 1.0), vec3(1.0), max(uFold, uLit * uNightB));
-  diffuseColor.rgb = mix(diffuseColor.rgb, uInkCol, ink);
+  gGlow = vec3(1.0 - ink * 0.85);
+  if (uNote < 0.5) diffuseColor.rgb = mix(diffuseColor.rgb, uInkCol, ink);
+  else {
+    // a note: the ink of its coin lies on the paper, the words are left open in it, and it has
+    // rubbed off along every fold and a little everywhere else
+    vec3 col = sail ? uIn : uOut;
+    float rub = texture2D(uFibre, vS * vec2(0.62, 0.84) + 0.31).r;
+    float worn = clamp(1.3 * smoothstep(0.32, 1.0, gCrease) + uFold * mark(vQ.x - ${f(LIP)}, 0.012), 0.0, 1.0) * smoothstep(0.34, 0.6, gFibre) * mix(0.35, 1.0, smoothstep(0.4, 0.62, rub));
+    worn = max(worn, smoothstep(0.56, 0.72, rub) * 0.5);
+    float cover = gl_FrontFacing ? (hull || sail ? plate.g : 0.36) * (0.9 + gFibre * 0.14) : texture2D(uBack, vec2(0.5 - vS.x, 0.5 - vS.y)).r;
+    cover = clamp(cover, 0.0, 1.0) * (1.0 - worn * (gl_FrontFacing ? 0.8 : 0.45));
+    if (gl_FrontFacing) cover *= 1.0 - plate.r * float(hull || sail) * 0.97;
+    // thin ink lets the paper through and is a lighter, clearer colour than a thick layer of it
+    vec3 tint = pow(col, vec3(cover));
+    diffuseColor.rgb *= tint;
+    // the lamp is warm; what comes through the ink has the colour of the ink
+    gGlow = mix(vec3(1.0), tint * vec3(0.8, 1.15, 1.9), smoothstep(0.0, 0.5, cover));
+  }
   diffuseColor.rgb *= mix(vec3(1.0), vec3(0.7, 0.77, 0.78), gWet);`,
       )
       .replace("#include <roughnessmap_fragment>", "float roughnessFactor = mix(roughness + (gFibre - 0.5) * 0.16, 0.34, gWet * 0.85);")
@@ -200,7 +241,7 @@ function paper(uniforms: Record<string, THREE.IUniform>): THREE.MeshStandardMate
   // at night there is a small light in the hull; the ink stays dark against it
   vec3 dl = vB - vec3(0.0, 0.3, 0.1);
   float lamp = mix(0.72, 0.42 + 1.05 * exp(-dot(dl, dl) * 1.9), uFold);
-  totalEmissiveRadiance *= mix(1.0, lamp * (0.92 + gFibre * 0.16), uLit) * (1.0 - ink * 0.85);`,
+  totalEmissiveRadiance *= mix(1.0, lamp * (0.92 + gFibre * 0.16), uLit) * gGlow;`,
       )
       .replace("uniform float uFold, uLit;", "uniform float uFold, uLit, uHullZ, uNightB;");
   };
@@ -233,6 +274,10 @@ export class Boat {
     uFibre: { value: paperFibre() },
     uSunB: { value: new THREE.Vector3(0, 1, 0) },
     uInkCol: { value: new THREE.Color("#0b3b42") },
+    uNote: { value: 0 },
+    uOut: { value: INK.USDC },
+    uIn: { value: INK.USDC },
+    uBack: { value: null as THREE.Texture | null },
     uSea: { value: new THREE.Vector4() },
     uHullZ: { value: 0 },
     uNightB: { value: 0 },
@@ -249,7 +294,7 @@ export class Boat {
     this.geo.setAttribute("aFlat", new THREE.BufferAttribute(s.flat, 3));
     this.geo.setAttribute("aAo", new THREE.BufferAttribute(s.ao, 1));
     this.geo.setIndex(new THREE.BufferAttribute(s.index, 1));
-    this.u.uPrint.value = print(slip);
+    this.reprint(slip);
     this.material = paper(this.u);
     const mesh = new THREE.Mesh(this.geo, this.material);
     mesh.frustumCulled = false;
@@ -264,6 +309,11 @@ export class Boat {
   reprint(slip: Slip) {
     this.u.uPrint.value?.dispose();
     this.u.uPrint.value = print(slip);
+    const { out, back = out } = slip.note ?? { out: "USDC" as const };
+    this.u.uNote.value = slip.note ? 1 : 0;
+    this.u.uOut.value = INK[out];
+    this.u.uIn.value = INK[back];
+    this.u.uBack.value = noteBack(back);
   }
 
   /** Where the sun stands and how high the water is, for this boat. */
