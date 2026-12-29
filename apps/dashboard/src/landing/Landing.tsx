@@ -5,7 +5,7 @@ import { useEffect, useRef, useState, type ReactNode, type RefObject } from "rea
 import { Link, useNavigate } from "react-router-dom";
 
 import { AgentLogo } from "@/brand/agents";
-import { Stamp } from "@/brand/Stamp";
+import { Stamp, StampInk } from "@/brand/Stamp";
 import { useTheme } from "@/lib/theme";
 import { TESTS_URL } from "@/lib/links";
 import { cn } from "@/lib/utils";
@@ -302,10 +302,19 @@ function Slip({ story }: { story: RefObject<Story | null> }) {
   );
 }
 
+/** The part of its act over which the open request is signed. */
+const SIGN: [number, number] = [0.625, 0.665];
+
 function Read({ p, card }: { p: MotionValue<number>; card: RefObject<HTMLDivElement | null> }) {
   const line = useUi((s) => s.line);
   const r = REQUESTS[useUi((s) => s.request)]!;
   const row = (i: number) => cn("paper-row", line === i && "is-read");
+  // read to the end, then signed: the stamp comes down as you scroll, and goes up again if you go back
+  const press = useTransform(p, SIGN, [1.6, 1]);
+  const there = useTransform(p, [SIGN[0], SIGN[0] + 0.012], [0, 1]);
+  const turn = useTransform(p, SIGN, [-22, -12]);
+  // answered, so there is nothing left to press
+  const ask = useTransform(p, [SIGN[0] - 0.02, SIGN[0] + 0.01], [1, 0]);
   return (
     <>
       <div ref={card} className="@container pointer-events-none invisible fixed top-0 left-0 text-paper-ink will-change-transform" aria-hidden>
@@ -337,10 +346,13 @@ function Read({ p, card }: { p: MotionValue<number>; card: RefObject<HTMLDivElem
             <p className="font-[470]">Your rule</p>
             <p className="font-[600]">{r.rule}</p>
           </div>
-          <div className="mt-auto grid grid-cols-2 gap-[2.4cqw] text-[4.2cqw] font-[640]">
+          <motion.div style={{ scale: press, opacity: there, rotate: turn }} className="absolute right-[9cqw] bottom-[5cqw] w-[30.5cqw] mix-blend-multiply">
+            <StampInk coin={r.note?.out} className="w-full" />
+          </motion.div>
+          <motion.div style={{ opacity: ask }} className="mt-auto grid grid-cols-2 gap-[2.4cqw] text-[4.2cqw] font-[640]">
             <span className="grid h-[12cqw] place-items-center rounded-[3.2cqw] border border-paper-ink/20">Reject</span>
             <span className="grid h-[12cqw] place-items-center rounded-[3.2cqw] bg-[#0a6670] text-white">Approve</span>
-          </div>
+          </motion.div>
         </div>
       </div>
       <Shown p={p} from={0.08} to={0.82} className="absolute inset-x-5 bottom-6 sm:inset-x-8 wide:inset-x-auto wide:top-1/2 wide:right-[5vw] wide:bottom-auto wide:w-[min(38vw,560px)] wide:-translate-y-1/2 short:top-[56%] short:right-7 short:w-[46vw]">

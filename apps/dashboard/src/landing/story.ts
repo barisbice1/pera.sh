@@ -437,7 +437,7 @@ export class Story {
     const open = span(s, 0.62, 1.14) * (1 - span(s, 1.76, 1.92));
     this.demo.open = open;
     this.demo.sheetAt.set(mix(1.05, 1.15, P), mix(2.35, 5.0, P), WAIT.z);
-    if (act === 1) ui.set({ line: clamp(Math.floor(((p - 0.2) / 0.54) * 4), 0, 3) });
+    if (act === 1) ui.set({ line: clamp(Math.floor(((p - 0.2) / 0.46) * 4), 0, 3) });
     // the open sheet faces the visitor squarely, so the page can write on it
     this.demo.sheetQuat.copy(st.camera.quaternion).multiply(FACING);
     this.ink = span(s, 1.1, 1.2) * (1 - span(s, 1.7, 1.78));
