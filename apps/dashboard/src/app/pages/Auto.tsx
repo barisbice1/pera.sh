@@ -5,10 +5,11 @@ import { Link } from "react-router-dom";
 
 import { AgentLogo, markOf } from "@/brand/agents";
 import type { Approval, Tool } from "@/lib/api";
+import { PRIVY_SIGNER_ID, USE_MOCK } from "@/lib/config";
 import { useMe, useTokens } from "@/lib/data";
 import { amount, ASSETS, assetCode, clock, day, TOOL_NAME, TOOL_TEXT, until } from "@/lib/format";
 import { useOwner } from "@/lib/owner";
-import { checkedGrant, checkedOwnerTx } from "@/lib/signing";
+import { checkedGrant, checkedOwnerTx, SigningRefused } from "@/lib/signing";
 import { Button, buttonClass } from "@/ui/Button";
 import { Notice, Page, PageHead, Panel, Skeleton, Slider, Switch } from "@/ui/kit";
 
@@ -178,6 +179,9 @@ function Setup() {
   const start = useMutation({
     mutationFn: async () => {
       const address = me.wallet.address;
+      // the key that gets added is the one this site was built with, never one an answer names
+      const signerId = USE_MOCK ? me.peraSignerId : PRIVY_SIGNER_ID;
+      if (!signerId) throw new SigningRefused("Auto mode is not set up on this deployment yet.");
       setAt(0);
       if (JSON.stringify([...tools].sort()) !== JSON.stringify([...p!.autoTools].sort())) {
         const { bridgeDestination: _, ...rest } = p!;
@@ -185,13 +189,13 @@ function Setup() {
       }
       const { grant, tx } = await api.grantDraft(days, chosen);
       setAt(1);
-      const rulesHashHex = checkedGrant(grant, { owner: address, signerId: me.peraSignerId, days, tools, agents: chosen.length, policy: p! });
+      const rulesHashHex = checkedGrant(grant, { owner: address, signerId, days, tools, agents: chosen.length, policy: p! });
       const hash = await checkedOwnerTx(tx, address, "grant", { rulesHashHex });
       const signature = await owner.signHash(address, hash);
       setAt(2);
       await api.grantRecord(grant.id, { xdr: tx.xdr, signature });
       setAt(3);
-      if (!me.peraSignerPresent) await owner.addPeraSigner(address, me.peraSignerId);
+      if (!me.peraSignerPresent) await owner.addPeraSigner(address, signerId);
       setAt(4);
       await api.grantActivate(grant.id);
     },
