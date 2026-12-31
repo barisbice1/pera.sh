@@ -8,6 +8,8 @@ import { listChainTxsForOperations, listOperations, type ChainTx, type ChainTxSt
 import { z } from "zod";
 import { OperationsQuery } from "../http/schemas";
 import type { RegisterRoutes } from "../http/types";
+import { readState } from "../services/pipeline";
+import { TOOLS } from "../tools";
 import { chainTxExplorer } from "./route-helpers";
 
 export interface OperationTxView {
@@ -33,6 +35,8 @@ export interface ResultSummary {
 export interface OperationView {
   id: string;
   tool: Tool;
+  /** What the call was, as on a card ("Pay 0.001 USDC to x402.pera.sh"); null when pera never got that far. */
+  title: string | null;
   /** The assistant's reason for the call. */
   reason: string;
   verdict: Verdict | null;
@@ -84,10 +88,23 @@ export const registerOperationsRoutes: RegisterRoutes = (app, { ctx, auth }) => 
   });
 };
 
+/** The card title of a call, calls without a card (auto mode) included. */
+function titleOf(op: Operation): string | null {
+  const { intent } = readState(op);
+  if (intent === null) return null;
+  try {
+    return TOOLS[op.tool].cardTitle(intent);
+  } catch {
+    // An intent an older version stored: the history shows the tool's name instead.
+    return null;
+  }
+}
+
 function view(op: Operation, txs: readonly ChainTx[]): OperationView {
   return {
     id: op.id,
     tool: op.tool,
+    title: titleOf(op),
     reason: op.reason,
     verdict: op.verdict,
     rule: op.rule,

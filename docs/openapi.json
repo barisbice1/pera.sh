@@ -5561,6 +5561,7 @@
                           },
                           "rule": "pay_allowlist",
                           "status": "denied",
+                          "title": null,
                           "tool": "pay",
                           "txHashes": [],
                           "verdict": "deny"
@@ -5576,6 +5577,7 @@
                           },
                           "rule": "write_allowlist",
                           "status": "denied",
+                          "title": null,
                           "tool": "write",
                           "txHashes": [],
                           "verdict": "deny"
@@ -5598,6 +5600,7 @@
                           },
                           "rule": "grant_allow",
                           "status": "succeeded",
+                          "title": "Call ping on CDPN…4I4N",
                           "tool": "write",
                           "txHashes": [
                             {
@@ -5621,6 +5624,7 @@
                           },
                           "rule": "no_grant",
                           "status": "rejected",
+                          "title": "Call tip on CDPN…4I4N",
                           "tool": "write",
                           "txHashes": [],
                           "verdict": "ask"
@@ -5643,6 +5647,7 @@
                           },
                           "rule": "grant_allow",
                           "status": "succeeded",
+                          "title": "Call ping on CDPN…4I4N",
                           "tool": "write",
                           "txHashes": [
                             {
@@ -5666,6 +5671,7 @@
                           },
                           "rule": "no_grant",
                           "status": "rejected",
+                          "title": "Call tip on CDPN…4I4N",
                           "tool": "write",
                           "txHashes": [],
                           "verdict": "ask"
@@ -5681,6 +5687,7 @@
                           },
                           "rule": "no_grant",
                           "status": "succeeded",
+                          "title": "Bridge 1 USDC to 0xba5e…ba5e on Base Sepolia",
                           "tool": "bridge",
                           "txHashes": [
                             {
@@ -5718,6 +5725,7 @@
                           },
                           "rule": "no_grant",
                           "status": "succeeded",
+                          "title": "Pay 0.01 USDC to demo.pera.test",
                           "tool": "pay",
                           "txHashes": [
                             {
@@ -5741,6 +5749,7 @@
                           },
                           "rule": "pay_allowlist",
                           "status": "denied",
+                          "title": null,
                           "tool": "pay",
                           "txHashes": [],
                           "verdict": "deny"
@@ -5756,6 +5765,7 @@
                           },
                           "rule": "write_allowlist",
                           "status": "denied",
+                          "title": null,
                           "tool": "write",
                           "txHashes": [],
                           "verdict": "deny"
@@ -5771,6 +5781,7 @@
                           },
                           "rule": "no_grant",
                           "status": "succeeded",
+                          "title": "Call ping on CDPN…4I4N",
                           "tool": "write",
                           "txHashes": [
                             {
@@ -5802,6 +5813,7 @@
                           },
                           "rule": "no_grant",
                           "status": "succeeded",
+                          "title": "Bridge 1 USDC to 0xba5e…ba5e on Base Sepolia",
                           "tool": "bridge",
                           "txHashes": [
                             {
@@ -5839,6 +5851,7 @@
                           },
                           "rule": "no_grant",
                           "status": "succeeded",
+                          "title": "Pay 0.01 USDC to demo.pera.test",
                           "tool": "pay",
                           "txHashes": [
                             {

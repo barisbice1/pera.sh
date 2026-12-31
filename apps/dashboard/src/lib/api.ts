@@ -54,6 +54,7 @@ export interface Approval {
 export interface Operation {
   id: string;
   tool: Tool;
+  title?: string | null;
   reason: string;
   verdict: "ask" | "allow" | "deny";
   rule: RuleCode;

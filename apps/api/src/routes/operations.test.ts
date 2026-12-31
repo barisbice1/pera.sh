@@ -75,6 +75,7 @@ describe("GET /v1/operations", () => {
     expect(items[0]).toEqual({
       id: bridged.id,
       tool: "bridge",
+      title: null,
       reason: "bridge 5 USDC",
       verdict: "allow",
       rule: null,
@@ -95,6 +96,17 @@ describe("GET /v1/operations", () => {
       txHashes: [],
       result: { status: "denied", ruleText: "evil.example is not an allowed pay domain" },
     });
+  });
+
+  it("names what a call was, auto calls without a card included, and leaves an unreadable one unnamed", async () => {
+    const other = await tc.createOwner();
+    const swap = { route: "classic", amount: "1", labelIn: "XLM", labelOut: "USDC" };
+    const auto = await seedOperation(tc.db, { userId: other.userId, tool: "swap", request: {}, reason: "rebalance", status: "succeeded", verdict: "allow", mode: "auto", now: at(7) });
+    await updateOperation(tc.db, { id: auto.id, userId: other.userId, patch: { effects: { intent: swap, steps: [], outcomes: [] } } });
+    const broken = await seedOperation(tc.db, { userId: other.userId, tool: "pay", request: {}, reason: "old", status: "succeeded", verdict: "allow", mode: "auto", now: at(8) });
+    await updateOperation(tc.db, { id: broken.id, userId: other.userId, patch: { effects: { intent: { url: "https://x" }, steps: [], outcomes: [] } } });
+    const { items } = (await history("", other.identityToken)).json();
+    expect(items.map((o: { title: string | null }) => o.title)).toEqual([null, "Swap 1 XLM for USDC (classic)"]);
   });
 
   it("never passes tool output or the request through", async () => {
