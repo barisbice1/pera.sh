@@ -190,6 +190,12 @@ describe("the resource server", () => {
     expect(paymentRequired(await fetch(`${base}${WEATHER_ROUTE}`)).accepts.map((a) => a.amount)).toEqual(["100000"]);
   });
 
+  it("names itself by https when the proxy in front ended TLS", async () => {
+    const base = await listen(config(), { facilitator: new FakeFacilitator() });
+    const res = await fetch(`${base}${WEATHER_ROUTE}`, { headers: { "X-Forwarded-Proto": "https" } });
+    expect(paymentRequired(res).resource?.url).toBe(`${base.replace("http:", "https:")}${WEATHER_ROUTE}`);
+  });
+
   it("paywalls GET only and nothing else", async () => {
     const facilitator = new FakeFacilitator();
     const base = await listen(config(), { facilitator });

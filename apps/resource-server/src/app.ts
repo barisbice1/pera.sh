@@ -66,6 +66,8 @@ export function createApp(config: ResourceServerConfig, deps: ResourceServerDeps
 
   const app = express();
   app.disable("x-powered-by");
+  // The offer names this resource by its URL. TLS ends at the proxy in front, which says so in X-Forwarded-Proto.
+  app.set("trust proxy", 1);
   app.get("/health", (_req, res) => {
     res.json({
       ok: true,
