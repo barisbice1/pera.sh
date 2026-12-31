@@ -7,7 +7,7 @@ import { moneyIn, RequestMark } from "@/brand/coins";
 import { Stamp } from "@/brand/Stamp";
 import type { Approval } from "@/lib/api";
 import { isOpen, useAnswered, useApproval, useMe, usePending } from "@/lib/data";
-import { ago, amount, assetCode, clock, day, ruleWords, short, TOOL_NAME, until } from "@/lib/format";
+import { ago, amount, assetCode, clock, day, ruleWords, short, titleOf, TOOL_NAME, until } from "@/lib/format";
 import { cn } from "@/lib/utils";
 import { buttonClass } from "@/ui/Button";
 import { more, Page, PageHead, Skeleton } from "@/ui/kit";
@@ -74,7 +74,7 @@ export function Approvals() {
                     <Link to={`/approvals/${a.id}`} className="flex h-[61px] items-center gap-3 px-5 transition-colors hover:bg-sunk">
                       <RequestMark tool={a.tool} outflows={a.card.outflows} className="size-8" />
                       <span className="min-w-0 flex-1">
-                        <span className="block truncate text-[15.5px] leading-snug font-[620]">{a.card.title}</span>
+                        <span className="block truncate text-[15.5px] leading-snug font-[620]">{titleOf(a.card)}</span>
                         <span className="mt-0.5 flex justify-between gap-4 text-[14.5px] leading-snug text-ink-2">
                           <span className="truncate">{SHORT[a.status]}</span>
                           <span className="shrink-0 text-ink-3">{ago(a.decidedAt ?? a.createdAt, now)}</span>
@@ -212,11 +212,11 @@ export function ApprovalPage() {
       </div>
       {/* the sides are cut off here, so a sheet that leaves never widens the page */}
       <div className="-mx-4 flex min-h-0 flex-1 flex-col items-center overflow-x-clip px-4 pt-3 sm:-mx-5 sm:px-5 lg:-mx-7 lg:justify-center lg:px-7 xl:-mx-9 xl:px-9">
-        <div className="relative grid w-full max-w-[600px] lg:h-[min(100%-76px,510px)] lg:max-w-[1080px] [&>*]:col-start-1 [&>*]:row-start-1">
+        <div className={cn("relative grid w-full max-w-[600px] lg:max-w-[1080px] [&>*]:col-start-1 [&>*]:row-start-1", waits && top.card.warnings.length > 1 ? "lg:h-[min(100%-76px,600px)]" : "lg:h-[min(100%-76px,510px)]")}>
           {under > 1 && <span aria-hidden className="slip absolute inset-x-[4%] -bottom-[18px] h-20 opacity-55" />}
           {under > 0 && <span aria-hidden className="slip absolute inset-x-[2%] -bottom-[9px] h-20 opacity-80" />}
           <AnimatePresence initial={false} custom={still ? 0 : way.current}>
-            <Paper key={`${top.id}${waits ? "" : " end"}`} name={top.card.title} way={still ? 0 : way.current}>
+            <Paper key={`${top.id}${waits ? "" : " end"}`} name={titleOf(top.card)} way={still ? 0 : way.current}>
               {waits ? <Ask a={top} after={still ? 0 : way.current} /> : <End a={top} fresh={answered} next={pile.find((x) => x.id !== top.id)?.id} />}
             </Paper>
           </AnimatePresence>
@@ -226,7 +226,7 @@ export function ApprovalPage() {
             <span className="[overflow-wrap:anywhere]">
               {before.status === "succeeded" ? "Signed and passed: " : "Turned back: "}
               <Link to={`/approvals/${before.id}`} className="font-[620] text-ink underline underline-offset-4">
-                {before.card.title}
+                {titleOf(before.card)}
               </Link>
             </span>
           )}
@@ -278,19 +278,23 @@ function Ask({ a, after }: { a: Approval; after: number }) {
   const c = a.card;
   return (
     <>
-      <div className="lg:overflow-y-auto lg:px-9 lg:pt-8">
+      <div className="lg:overflow-y-auto lg:px-9 lg:pt-8 lg:[@media(max-height:760px)]:pt-6">
         <div className="flex items-center gap-3.5">
           <RequestMark paper tool={a.tool} outflows={c.outflows} className="size-11" />
           <p className="text-[16px] font-[560] text-paper-2">An assistant asks to</p>
         </div>
-        <h1 className="mt-4 font-display text-[clamp(27px,5vw,38px)] leading-[1.05] font-[740] tracking-[-0.03em] [overflow-wrap:anywhere] lg:text-[34px]">{c.title}</h1>
-        <p className="mt-5 text-[15px] text-paper-2">Its reason, word for word</p>
+        <h1 className="mt-4 lg:[@media(max-height:760px)]:mt-3 lg:[@media(max-height:760px)]:text-[29px] font-display text-[clamp(27px,5vw,38px)] leading-[1.05] font-[740] tracking-[-0.03em] [overflow-wrap:anywhere] lg:text-[34px]">{titleOf(c)}</h1>
+        <p className="mt-5 lg:[@media(max-height:760px)]:mt-3 text-[15px] text-paper-2">Its reason, word for word</p>
         <p className="text-[18px] leading-[1.45] font-[520] text-pretty">“{c.reason}”</p>
-        {c.warnings.map((w) => (
-          <p key={w} className="mt-4 border-l-[3px] border-[#b93a24] pl-3 text-[15.5px] leading-snug font-[600]">
-            {w}
-          </p>
-        ))}
+        {c.warnings.length > 0 && (
+          <ul className="mt-4 mb-1 space-y-2 lg:[@media(max-height:760px)]:mt-3 lg:[@media(max-height:760px)]:space-y-1 lg:[@media(max-height:760px)]:text-[14.5px] border-l-[3px] border-[#b93a24] pl-3 text-[15.5px] leading-snug font-[600] text-pretty">
+            {c.warnings.map((w) => (
+              <li key={w} className="[overflow-wrap:anywhere]">
+                {w}
+              </li>
+            ))}
+          </ul>
+        )}
       </div>
       <Found a={a} />
       {signed && <Stamp coin={moneyIn(a.tool, c.outflows)?.out} className="absolute top-36 right-4 z-1 w-[150px] lg:top-auto lg:right-auto lg:bottom-6 lg:left-[36%] lg:-ml-[84px] lg:w-[168px]" />}
@@ -357,7 +361,7 @@ function End({ a, next, fresh }: { a: Approval; next?: string; fresh: boolean })
       </div>
       <div className="min-h-0 max-lg:mt-6 lg:col-start-2 lg:row-span-2 lg:row-start-1 lg:overflow-y-auto lg:border-l lg:border-paper-line lg:px-9 lg:pt-5 lg:pb-8">
         <dl className="text-[16px] max-lg:border-t max-lg:border-paper-line">
-          <PaperLine k="Request" v={a.card.title} />
+          <PaperLine k="Request" v={titleOf(a.card)} />
           <PaperLine k="Its reason" v={`“${a.card.reason}”`} />
           <PaperLine k={a.decidedAt ? "Answered" : "Asked"} v={`${day(a.decidedAt ?? a.createdAt)}, ${clock(a.decidedAt ?? a.createdAt)}`} />
           {a.result?.tx_hashes?.map((h, i) => (
@@ -382,11 +386,15 @@ function End({ a, next, fresh }: { a: Approval; next?: string; fresh: boolean })
   );
 }
 
-/** Everything pera found in a request, the three things that matter first. */
+/** Everything pera found in a request, the few things that matter first. */
 function Found({ a }: { a: Approval }) {
   const [all, setAll] = useState(false);
   const c = a.card;
   const out = Object.entries(c.outflows).sort((x, y) => (assetCode(x[0]) === "XLM" ? 1 : 0) - (assetCode(y[0]) === "XLM" ? 1 : 0));
+  const found = (label: string) => c.items.find((i) => i.label === label)?.value;
+  // when the wallet has to agree to hold the asset first, the swap itself is still one signature away
+  const gets = a.tool === "swap" ? (found("Receive at least") ?? / for at least (.+?) \(/.exec(found("Then") ?? "")?.[1]) : undefined;
+  const message = a.tool === "sign" ? found("Message") : undefined;
   const to =
     c.facts.tool === "pay"
       ? c.facts.host
@@ -396,8 +404,10 @@ function Found({ a }: { a: Approval }) {
   return (
     <div className="min-h-0 max-lg:mt-6 lg:col-start-2 lg:row-span-2 lg:row-start-1 lg:overflow-y-auto lg:border-l lg:border-paper-line lg:px-9 lg:pt-5 lg:pb-8">
       <dl className="text-[16px] max-lg:border-t max-lg:border-paper-line">
+        {message !== undefined && <PaperLine k="What you sign" v={message} words />}
         <PaperLine k="Leaves your wallet" v={out.length ? out.map(([id, n]) => `${amount(n)} ${assetCode(id)}`).join(" and ") : "Nothing"} />
-        <PaperLine k="Goes to" v={to} />
+        {gets && <PaperLine k="You get" v={`At least ${gets}`} />}
+        {message === undefined && <PaperLine k="Goes to" v={to} />}
         <PaperLine k="Why you are asked" v={ruleWords(c.rule, c.ruleText)} />
       </dl>
       <button type="button" onClick={() => setAll((x) => !x)} aria-expanded={all} className="mt-4 inline-flex items-center gap-2 text-[15px] font-[620]">
@@ -415,11 +425,12 @@ function Found({ a }: { a: Approval }) {
   );
 }
 
-function PaperLine({ k, v, href, small }: { k: string; v: string; href?: string; small?: boolean }) {
+/** `words` is text somebody else wrote: as long as it likes, with its own line breaks, in a space of its own. */
+function PaperLine({ k, v, href, small, words }: { k: string; v: string; href?: string; small?: boolean; words?: boolean }) {
   return (
     <div className={cn("grid gap-x-4 border-b border-paper-line sm:grid-cols-[150px_minmax(0,1fr)]", small ? "py-2" : "py-3")}>
       <dt className="text-paper-2">{k}</dt>
-      <dd className={cn("[overflow-wrap:anywhere]", small ? "font-[540]" : "font-[620]")}>
+      <dd className={cn("[overflow-wrap:anywhere]", small ? "font-[540]" : "font-[620]", words && "max-h-[9.2em] overflow-y-auto whitespace-pre-wrap")}>
         {href ? (
           <a href={href} target="_blank" rel="noreferrer" className="underline decoration-1 underline-offset-[3px]">
             {v}

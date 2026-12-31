@@ -32,6 +32,9 @@ export function stroops(s: string): string | null {
   return BigInt(m[1]! + (m[2] ?? "").padEnd(7, "0")).toString();
 }
 
+/** What a card asks for, without the route a swap takes: that is a detail, and the findings name it. */
+export const titleOf = (c: { title: string }) => c.title.replace(/ \((?:classic|soroswap)\)$/i, "");
+
 export const TOOL_NAME: Record<Tool, string> = { pay: "Pay", swap: "Swap", bridge: "Bridge", sign: "Sign", write: "Contract call" };
 export const TOOL_TEXT: Record<Tool, string> = {
   pay: "Pay for a link in USDC",

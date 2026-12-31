@@ -5,7 +5,7 @@ import { Link } from "react-router-dom";
 import { RequestMark } from "@/brand/coins";
 import type { Operation, Tool } from "@/lib/api";
 import { useAnswered, useOperations, usePending } from "@/lib/data";
-import { ago, clock, day, outcome, ruleWords, TOOL_NAME } from "@/lib/format";
+import { ago, clock, day, outcome, ruleWords, titleOf, TOOL_NAME } from "@/lib/format";
 import { cn } from "@/lib/utils";
 import { Skeleton } from "@/ui/kit";
 
@@ -43,7 +43,7 @@ function useRows(items: Operation[]) {
       card,
       denied,
       Sign: sign(o),
-      title: paper?.title ?? TOOL_NAME[o.tool],
+      title: paper ? titleOf(paper) : TOOL_NAME[o.tool],
       outflows: paper?.outflows,
       why: denied ? ruleWords(o.rule, o.result?.ruleText) : o.status === "failed" ? o.result?.error?.message : undefined,
       // the last one is where it ended: for a bridge that is on Base
