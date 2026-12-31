@@ -550,6 +550,26 @@ describe("ask: prepare compares the fresh build with the card", () => {
     expect(refreshed.approval.card.recipients).toEqual([other]);
   });
 
+  it("signs a swap whose quote moved a hair for the minimum on the card, and shows a new card when it moved more", async () => {
+    const h = harness({ swap: swapTool }, { ...tc.ctx, soroswap: null });
+    const owner = await tc.createOwner({ usdc: "0" });
+    const { caller } = await tc.createAgent(owner.userId, { name: "Claude Code" });
+    const path = (destinationAmount: string) =>
+      tc.chain.setStrictSendPaths([{ sourceAsset: Asset.native(), sourceAmount: "10000000", destAsset: new Asset("USDC", USDC.issuer), destinationAmount, path: [] }]);
+    path("23752475");
+    const r = await openCard(h, caller, { reason: "rebalance", asset_in: "XLM", asset_out: "USDC", amount: "1" }, "swap");
+    path("23690000");
+    const moved = await h.approvals.prepare(owner.userId, r.approval_id);
+    expect(moved).toMatchObject({ refreshed: true, approval: { status: "pending", assistant: "Claude Code", card: { facts: { quote: { minOut: "23571550" } } } } });
+    path("23689990");
+    const ready = await h.approvals.prepare(owner.userId, r.approval_id);
+    expect(ready).toMatchObject({ refreshed: false, approval: { status: "awaiting_signature", card: { facts: { quote: { minOut: "23571550" } } } } });
+    const [request] = ready.approval.signingRequests;
+    if (request?.kind !== "tx") throw new Error("expected a transaction to sign");
+    const [op] = (TransactionBuilder.fromXDR(request.xdr, Networks.TESTNET) as Transaction).operations;
+    expect(op).toMatchObject({ type: "pathPaymentStrictSend", destMin: "2.3571550" });
+  });
+
   it("goes ahead with a smaller amount and shows what is signed", async () => {
     let amount: string | null = null;
     const h = harness({ sign: paymentTool((i) => (amount ? { ...i, amount } : i)) });

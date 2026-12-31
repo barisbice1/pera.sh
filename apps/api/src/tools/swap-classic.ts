@@ -78,6 +78,20 @@ export async function resolveClassic(base: SwapBase, tctx: ToolContext, fallback
 }
 
 /**
+ * The minimum the owner's card shows, kept over a fresh quote whose own minimum is a little lower: the
+ * path payment then still delivers what the card says or fails. Only while the fresh quote leaves the
+ * floor at least half of the slippage as room; beyond that the swap would likely fail on chain, and the
+ * owner sees the new numbers instead.
+ */
+export function holdFloor(intent: ClassicIntent, shownMinOut: string): ClassicIntent {
+  if (!/^[1-9]\d*$/.test(shownMinOut)) return intent;
+  const floor = BigInt(shownMinOut);
+  if (floor <= BigInt(intent.destMin)) return intent;
+  if (floor > computeDestMin(intent.destinationAmount, Math.ceil(intent.slippageBps / 2))) return intent;
+  return { ...intent, destMin: shownMinOut };
+}
+
+/**
  * The path payment on the current sequence with the intent's floor: a rebuild never lowers the
  * minimum output the owner was shown. Valid for 180 s (staleAt = maxTime).
  */

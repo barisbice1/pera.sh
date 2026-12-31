@@ -609,7 +609,8 @@ export function createApprovalsService(ctx: AppContext, deps: { events: EventsSe
       ({ intent, facts, built } = await buildSignable(step, async () => {
         if (step === 0) {
           // A fresh 402 offer or quote: what the owner signs is built now, not when the card was opened.
-          const resolved = await known.def.resolve(known.op.request, known.tctx);
+          const looked = await known.def.resolve(known.op.request, known.tctx);
+          const resolved = known.def.hold?.(looked, a.card.facts) ?? looked;
           const fresh: JsonValue = resolved.intent;
           return { intent: fresh, facts: resolved.facts, built: await known.def.build(fresh, 0, [], known.tctx) };
         }

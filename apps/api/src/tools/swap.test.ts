@@ -916,6 +916,36 @@ describe("B path (classic)", () => {
   });
 });
 
+describe("hold: the card's minimum over a fresh quote", () => {
+  const shown = (route: "classic" | "soroswap", minOut: string): RequestFacts => ({ tool: "swap", assetIn: XLM_SAC, assetOut: USDC.sac, amountIn: "10000000", slippageBps: 50, quote: { route, amountIn: "10000000", minOut } });
+  const quoted = async (destinationAmount: string) => {
+    const owner = await tc.createOwner({ usdc: "0" });
+    tc.chain.setStrictSendPaths([{ ...XLM_USDC_PATH, destinationAmount }]);
+    return swapTool.resolve(input({ asset_in: "XLM", asset_out: "USDC", amount: "1" }), toolContext(owner));
+  };
+  const least = (r: { intent: SwapIntent; facts: RequestFacts }) => {
+    expect(r.facts).toMatchObject({ quote: { minOut: classic(r.intent).destMin } });
+    return classic(r.intent).destMin;
+  };
+
+  it.each<[string, string, string]>([
+    ["a hair lower: the card's minimum stays", "23752470", "23633712"],
+    ["lower by up to half of the slippage: it stays", "23693000", "23633712"],
+    ["lower by more: the fresh minimum, so the owner sees a new card", "23690000", "23571550"],
+    ["higher: the fresh, better minimum", "23800000", "23681000"],
+  ])("%s", async (_name, destinationAmount, expected) => {
+    expect(least(swapTool.hold!(await quoted(destinationAmount), shown("classic", "23633712")))).toBe(expected);
+  });
+
+  it("leaves another route, another tool and an unreadable card alone", async () => {
+    const fresh = await quoted("23752470");
+    const own = classic(fresh.intent).destMin;
+    for (const facts of [shown("soroswap", "23633712"), shown("classic", "x"), { ...shown("classic", "1"), quote: null } as RequestFacts, { tool: "pay" } as unknown as RequestFacts]) {
+      expect(least(swapTool.hold!(fresh, facts))).toBe(own);
+    }
+  });
+});
+
 describe("policy", () => {
   it("allows an A-path swap inside an active grant: facts, effects and minOut all pass", async () => {
     const { owner, caller, grant } = await grantedOwner();

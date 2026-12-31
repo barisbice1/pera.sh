@@ -176,6 +176,12 @@ export interface ToolDefinition<I extends ToolInputBase = ToolInputBase, Intent 
    * (e.g. invalid_args) or unreachable services.
    */
   resolve(input: I, ctx: ToolContext): Promise<{ intent: Intent; facts: RequestFacts }>;
+  /**
+   * Optional. The owner is about to sign a card whose facts were `shown`, and the call was resolved
+   * again for it. Returns the fresh lookup with what the card promised kept, where the fresh one still
+   * allows that (swap: the least the owner receives), so that a tiny move does not send the card back.
+   */
+  hold?(fresh: { intent: Intent; facts: RequestFacts }, shown: RequestFacts): { intent: Intent; facts: RequestFacts };
   /** Step labels once resolved, e.g. ["approve", "burn"] or ["transaction"]. */
   steps(intent: Intent): string[];
   /**

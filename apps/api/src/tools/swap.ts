@@ -9,7 +9,7 @@
 import { fromStroops } from "@pera/core/amount";
 import { PeraError } from "@pera/core/errors";
 import type { JsonValue } from "@pera/policy";
-import { buildClassicSwap, resolveClassic } from "./swap-classic";
+import { buildClassicSwap, holdFloor, resolveClassic } from "./swap-classic";
 import { shortId } from "./swap-card";
 import { swapBase, swapInputSchema, type SwapInput } from "./swap-input";
 import { STEP_TRUSTLINE, intentMinOut, swapFacts, swapSteps, type SwapIntent } from "./swap-intent";
@@ -66,6 +66,12 @@ export const swapTool: ToolDefinition<SwapInput, SwapIntent> = {
     }
     const intent = await resolveClassic(base, tctx, fallback);
     return { intent, facts: swapFacts(base, { route: "classic", minOut: intent.destMin }) };
+  },
+
+  hold(fresh, shown) {
+    if (fresh.intent.route !== "classic" || shown.tool !== "swap" || shown.quote?.route !== "classic") return fresh;
+    const intent = holdFloor(fresh.intent, shown.quote.minOut);
+    return { intent, facts: swapFacts(intent, { route: "classic", minOut: intent.destMin }) };
   },
 
   steps: swapSteps,
