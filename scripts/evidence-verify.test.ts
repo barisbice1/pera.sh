@@ -6,7 +6,7 @@
  * network: fetch and the viem transport are fakes that refuse anything not listed.
  */
 import { spawnSync } from "node:child_process";
-import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { createServer as createHttpServer } from "node:http";
 import { createServer as createTcpServer, type AddressInfo, type Server as TcpServer, type Socket } from "node:net";
 import os from "node:os";
@@ -1340,11 +1340,19 @@ describe("docs/evidence.md", () => {
     expect(render(manifest, report)).toContain("| ask: write | D2, O6 | – | [ask-write](#ask-write); failed: [ask-write-2](#ask-write-2) |");
   });
 
-  it("renders the committed manifest with nothing proven yet", () => {
-    const text = readFileSync(fileURLToPath(new URL("../evidence/evidence.json", import.meta.url)), "utf8");
-    const parsed = parseManifest(text);
+  it("keeps the chain's JSON for every transaction of the committed manifest", () => {
+    const parsed = parseManifest(readFileSync(fileURLToPath(new URL("../evidence/evidence.json", import.meta.url)), "utf8"));
     if (!parsed.ok) throw new Error(parsed.issues.join("; "));
-    expect(parsed.manifest.entries).toEqual([]);
+    const hashes = parsed.manifest.entries.flatMap((e) => (e.type === "tx" ? [e.hash] : []));
+    expect(hashes.length).toBeGreaterThan(0);
+    const missing = hashes.filter((h) => !existsSync(fileURLToPath(new URL(`../evidence/tx/${h}.json`, import.meta.url))));
+    expect(missing).toEqual([]);
+  });
+
+  it("renders the committed manifest's hosts with nothing proven yet", () => {
+    const text = readFileSync(fileURLToPath(new URL("../evidence/evidence.json", import.meta.url)), "utf8");
+    const parsed = parseManifest(JSON.stringify({ ...JSON.parse(text), entries: [] }));
+    if (!parsed.ok) throw new Error(parsed.issues.join("; "));
     expect(parsed.manifest.retired_domains.map((d) => d.host)).toEqual(HOSTS);
     const report: EvidenceReport = { offline: true, results: [], domains: parsed.manifest.retired_domains.map((domain) => ({ domain, checks: [{ name: "retired", status: "skipped", detail: "not checked (offline run)" }] })) };
     const md = render(parsed.manifest, report);
