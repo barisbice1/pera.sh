@@ -17,6 +17,8 @@ const GOOD = 1000 / 60;
 const LATE = 18.6;
 /** A graphics card that is done sooner than this is not what frames are waiting for. */
 const BUSY = 11;
+/** And one that is done sooner than this has room for the next grade up, which costs up to 1.7 times as much. */
+const EASY = 7;
 /** With everything given up and still this slow, a still picture is the better picture. */
 const HOPELESS = 90;
 
@@ -37,7 +39,12 @@ export class Pace {
   private span = 0;
   /** frames to let pass before counting, while the last change settles */
   private rest = 30;
-  private fixed = false;
+  /** the finest grade worth trying: one that was tried again and was still too much is not */
+  private finest = 0;
+  private climbed = false;
+  /** how many times in a row it has gone well, or gone nowhere */
+  private well = 0;
+  private lost = 0;
   /** how long the graphics card was at work on some of those frames */
   private work: number[] = [];
 
@@ -56,10 +63,10 @@ export class Pace {
     this.rest = Math.max(this.rest, 12);
   }
 
-  /** Whether to time the graphics card on this frame: only while frames come late, and not on all of them. */
+  /** Whether to time the graphics card on this frame: only when the answer could change something, and not on all of them. */
   get asks() {
     const n = this.took.length;
-    return !this.fixed && n > 3 && n % 3 === 1 && this.span / n > LATE;
+    return n > 3 && n % 3 === 1 && (this.span / n > LATE || (this.grade > this.finest && this.well > 3));
   }
 
   /** What the graphics card needed for one frame, in milliseconds. */
@@ -69,7 +76,6 @@ export class Pace {
 
   /** Tell it how long the last frame took, in milliseconds. True when the grade has changed. */
   frame(ms: number): boolean {
-    if (this.fixed) return false;
     if (this.rest > 0) {
       // on a slow machine thirty frames are a long time
       this.rest -= Math.max(1, ms / GOOD);
@@ -84,15 +90,22 @@ export class Pace {
     const work = this.work.sort((a, b) => a - b)[this.work.length >> 1] ?? Infinity;
     this.took.length = this.work.length = 0;
     this.span = 0;
-    if (mid <= LATE) return false;
     // a browser that saves the battery shows 30 frames whatever is drawn: fewer pixels would only be fewer pixels
-    if (work < BUSY) {
-      this.rest = 240;
+    const capped = mid > LATE && work < BUSY;
+    if (mid <= LATE || capped) {
+      this.lost = 0;
+      // whatever kept the machine busy may be over: go back up one grade at a time
+      if (++this.well >= 6 && work < EASY && this.grade > this.finest) {
+        this.climbed = true;
+        return this.set(this.grade - 1);
+      }
+      // nothing to win back: look again now and then
+      if (capped && this.grade <= this.finest) this.rest = 240;
       return false;
     }
+    if (this.climbed && this.well < 6) this.finest = this.grade + 1;
     if (this.grade < LAST) return this.set(Math.min(LAST, this.grade + (mid > 60 ? 3 : mid > 30 ? 2 : 1)));
-    this.fixed = true;
-    this.hopeless = mid > HOPELESS;
+    this.hopeless = mid > HOPELESS && ++this.lost > 3;
     return this.hopeless;
   }
 
@@ -100,6 +113,7 @@ export class Pace {
     const changed = grade !== this.grade;
     this.grade = grade;
     this.rest = 8;
+    this.well = this.lost = 0;
     try {
       sessionStorage.setItem(KEY, String(grade));
     } catch {
