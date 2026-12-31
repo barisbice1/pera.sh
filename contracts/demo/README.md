@@ -26,10 +26,18 @@ How it fits pera:
 
 ## Status
 
-Written on a machine without a Rust toolchain: nothing in this folder has been compiled, tested or deployed yet.
+Compiled, tested (5 of 5) and deployed to testnet on 1 January 2027.
 
-- soroban-sdk 22. `Cargo.toml` asks for `22.0.0`, which Cargo resolves to the newest 22.x. The code uses its constructor support and `env.events().publish`; the tests use `env.register` with constructor arguments, `register_stellar_asset_contract_v2`, `env.auths()` and `env.set_auths` (unverified). soroban-sdk 23 and later deprecate `events().publish` in favour of `#[contractevent]`; that is a warning, not an error (unverified).
-- Rust 1.84 or later with the `wasm32v1-none` target, and stellar-cli 22 or later for constructor arguments on deploy (unverified).
+| | |
+|---|---|
+| Contract | [`CDYL5RROOS6CFAKC5KXVPX73RHQ2IGKQQFBGL6BJQPMTDQDLWXVBX5PJ`](https://stellar.expert/explorer/testnet/contract/CDYL5RROOS6CFAKC5KXVPX73RHQ2IGKQQFBGL6BJQPMTDQDLWXVBX5PJ) |
+| Deploy | [`92b6fbcf…c4b68d`](https://stellar.expert/explorer/testnet/tx/92b6fbcf2e50f946c779f4e7ca621188b91f3e704107a4fbc0241c9a32c4b68d) |
+| Wasm hash | `3b5c6dc44bb3c3f7ff1e3d0054711f95f320b1ba61b22cd77a6f8704e811ade8` |
+| Built with | stellar-cli 30.0.1, Rust 1.101, soroban-sdk 22 |
+
+- `Cargo.toml` asks for soroban-sdk `22.0.0`, which Cargo resolves to the newest 22.x. soroban-sdk 23 and later deprecate `events().publish` in favour of `#[contractevent]`; that is a warning, not an error.
+- `Cargo.lock` holds ed25519-dalek at 2.2.0. The test host of soroban-sdk 22 accepts 3.0 by its version range but does not compile with it, so a plain `cargo update` breaks `make test`. The Wasm does not contain it.
+- Rust 1.84 or later with the `wasm32v1-none` target, and stellar-cli 22 or later for constructor arguments on deploy.
 
 ```sh
 rustup target add wasm32v1-none
