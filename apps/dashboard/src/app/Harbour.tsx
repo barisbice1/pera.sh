@@ -187,10 +187,13 @@ export function Harbour({ open, down, fate, onPick, className, children }: { ope
       else stage.stop();
     });
     io.observe(el);
-    const id = window.setTimeout(() => setReady(true), 120);
+    stage.up = () => setReady(true);
+    stage.tired = () => {
+      setReady(false);
+      stage.stop();
+    };
     if (import.meta.env.DEV) Object.assign(window, { harbour: stage });
     return () => {
-      window.clearTimeout(id);
       ro.disconnect();
       io.disconnect();
       el.removeEventListener("pointermove", move);

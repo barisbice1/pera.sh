@@ -77,7 +77,8 @@ export function createTile(): THREE.DataTexture {
   tex.magFilter = THREE.LinearFilter;
   tex.minFilter = THREE.LinearMipmapLinearFilter;
   tex.generateMipmaps = true;
-  tex.anisotropy = 8;
+  // the water reads this some twenty times for every point: more than two samples each way cost a tenth of a frame and do not show
+  tex.anisotropy = 2;
   tex.needsUpdate = true;
   return tex;
 }

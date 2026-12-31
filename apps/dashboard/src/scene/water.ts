@@ -1,5 +1,9 @@
 // The water. Shallow and clear: you see a floor lit by a moving web of light, the chain's
 // shadow on it, whatever is under the surface, and the sky and the chain mirrored on top.
+//
+// It is most of the work in a frame, so it is painted into a picture of its own that has fewer
+// points than the screen. In the scene lies a skin of the same shape that only shows that picture,
+// and what stands in the water still meets it along an edge as sharp as the screen allows.
 import * as THREE from "three";
 
 import { palette, SKY_GLSL } from "./palette";
@@ -26,8 +30,16 @@ void main() {
   gl_Position = projectionMatrix * viewMatrix * w;
 }`;
 
+/** Colours as the screen wants them: the picture of the sea is kept that way, so it needs no more than eight bits.
+    Materials that use this are not `toneMapped`, or three would bring the same functions a second time. */
+const SHOWN = /* glsl */ `
+#include <tonemapping_pars_fragment>
+vec4 shown(vec3 c) { return sRGBTransferOETF(vec4(NeutralToneMapping(c), 1.0)); }
+`;
+
 const FRAG = /* glsl */ `
 precision highp float;
+${SHOWN}
 uniform float uTime;
 uniform vec2 uRes;
 uniform sampler2D uRipple, uTile, uReflect, uRefract, uShadow;
@@ -212,21 +224,21 @@ void main() {
 
   vec3 far = skyColor(normalize(vec3(-V.x, 0.0, -V.z)));
   col = mix(col, far, smoothstep(uHazeR.x, uHazeR.y, dist));
-  gl_FragColor = vec4(col, 1.0);
-  #include <tonemapping_fragment>
-  #include <colorspace_fragment>
+  gl_FragColor = shown(col);
 }`;
+
+const SKIN_FRAG = /* glsl */ `
+uniform sampler2D uSea;
+uniform vec2 uScreen;
+void main() { gl_FragColor = vec4(texture2D(uSea, gl_FragCoord.xy / uScreen).rgb, 1.0); }`;
 
 const SKY_VERT = /* glsl */ `varying vec3 vD; void main(){ vD = position; vec4 p = projectionMatrix * mat4(mat3(viewMatrix)) * vec4(position, 1.0); gl_Position = p.xyww; }`;
 const SKY_FRAG = /* glsl */ `
 precision highp float;
 varying vec3 vD;
+${SHOWN}
 ${SKY_GLSL}
-void main(){
-  gl_FragColor = vec4(skyColor(normalize(vD)), 1.0);
-  #include <tonemapping_fragment>
-  #include <colorspace_fragment>
-}`;
+void main(){ gl_FragColor = shown(skyColor(normalize(vD))); }`;
 
 export interface WaterTextures {
   ripple: THREE.Texture;
@@ -235,6 +247,8 @@ export interface WaterTextures {
   refract: THREE.Texture;
   shadow: THREE.Texture;
   shore: THREE.Texture;
+  /** the picture the sea is painted into */
+  sea: THREE.Texture;
 }
 
 export function createWater(tex: WaterTextures, sun: THREE.Vector3, shadowMatrix: THREE.Matrix4, dense: boolean) {
@@ -249,6 +263,8 @@ export function createWater(tex: WaterTextures, sun: THREE.Vector3, shadowMatrix
     ...shared,
     uTime: { value: 0 },
     uRes: { value: new THREE.Vector2(1, 1) },
+    uScreen: { value: new THREE.Vector2(1, 1) },
+    uSea: { value: tex.sea },
     uRipple: { value: tex.ripple },
     uTile: { value: tex.tile },
     uReflect: { value: tex.reflect },
@@ -276,7 +292,7 @@ export function createWater(tex: WaterTextures, sun: THREE.Vector3, shadowMatrix
   };
 
   // A grid that is fine around the chain and coarse toward the horizon.
-  const seg = dense ? 280 : 170;
+  const seg = dense ? 190 : 150;
   const geo = new THREE.PlaneGeometry(2, 2, seg, seg);
   const pos = geo.attributes.position as THREE.BufferAttribute;
   for (let i = 0; i < pos.count; i++) {
@@ -286,14 +302,25 @@ export function createWater(tex: WaterTextures, sun: THREE.Vector3, shadowMatrix
     pos.setXYZ(i, s(u), 0, s(v));
   }
   geo.computeBoundingSphere();
-  const mesh = new THREE.Mesh(geo, new THREE.ShaderMaterial({ vertexShader: VERT, fragmentShader: FRAG, uniforms, side: THREE.DoubleSide }));
-  mesh.frustumCulled = false;
-
-  const sky = new THREE.Mesh(
-    new THREE.SphereGeometry(50, 32, 20),
-    new THREE.ShaderMaterial({ vertexShader: SKY_VERT, fragmentShader: SKY_FRAG, uniforms: shared, side: THREE.BackSide, depthWrite: false }),
+  const { uTime, uRipple, uMap, uFocus, uSea, uScreen } = uniforms;
+  const skin = new THREE.Mesh(
+    geo,
+    new THREE.ShaderMaterial({ vertexShader: VERT, fragmentShader: SKIN_FRAG, uniforms: { uTime, uRipple, uMap, uFocus, uSea, uScreen }, side: THREE.DoubleSide }),
   );
-  sky.frustumCulled = false;
-  sky.renderOrder = -1;
-  return { mesh, sky, uniforms };
+  skin.frustumCulled = false;
+  const dome = () => {
+    const sky = new THREE.Mesh(
+      new THREE.SphereGeometry(50, 32, 20),
+      new THREE.ShaderMaterial({ vertexShader: SKY_VERT, fragmentShader: SKY_FRAG, uniforms: shared, side: THREE.BackSide, depthWrite: false, toneMapped: false }),
+    );
+    sky.frustumCulled = false;
+    sky.renderOrder = -1;
+    return sky;
+  };
+  const deep = new THREE.Mesh(geo, new THREE.ShaderMaterial({ vertexShader: VERT, fragmentShader: FRAG, uniforms, side: THREE.DoubleSide, toneMapped: false }));
+  deep.frustumCulled = false;
+  const sea = new THREE.Scene();
+  // the sky is in there too, so that the last row of water has something to run into
+  sea.add(dome(), deep);
+  return { skin, sky: dome(), sea, uniforms };
 }

@@ -9,6 +9,7 @@ import type { Slip } from "./boat";
 import { Drops } from "./drops";
 import { Hoard } from "./hoard";
 import { Land } from "./land";
+import { Pace } from "./pace";
 import { palette, setPaletteNight } from "./palette";
 import { PASS, passUniforms, withPasses } from "./passes";
 import { Ripples } from "./ripples";
@@ -36,7 +37,10 @@ export interface View {
 /** Steps between day and night for what the metal reflects. */
 const DUSKS = 12;
 
-const idle = (f: () => void) => void (window.requestIdleCallback ? window.requestIdleCallback(f, { timeout: 400 }) : window.setTimeout(f, 34));
+/** The water never has more points than this for one of the page, nor more than this in all. */
+const SEA = { fine: 1.3, most: 2_200_000 };
+
+const idle = (f: () => void) => void (window.requestIdleCallback ? window.requestIdleCallback(f, { timeout: 1200 }) : window.setTimeout(f, 34));
 
 export class Stage {
   readonly renderer: THREE.WebGLRenderer;
@@ -69,6 +73,10 @@ export class Stage {
   quiet = 0;
   /** Called once the boats and the camera are where this frame draws them. */
   settled: (() => void) | null = null;
+  /** Called when the first picture is there. */
+  up: (() => void) | null = null;
+  /** Called when this machine cannot move the picture at all, whatever is given up. */
+  tired: (() => void) | null = null;
 
   private water: ReturnType<typeof createWater>;
   private mirror = new THREE.PerspectiveCamera();
@@ -77,6 +85,7 @@ export class Stage {
   private rtReflect: THREE.WebGLRenderTarget;
   private rtRefract: THREE.WebGLRenderTarget;
   private rtShadow: THREE.WebGLRenderTarget;
+  private rtSea: THREE.WebGLRenderTarget;
   private black = new THREE.MeshBasicMaterial({ color: "#ffffff", side: THREE.DoubleSide });
   private key = new THREE.DirectionalLight("#ffffff", 2.4);
   private fill = new THREE.HemisphereLight("#ffffff", "#7fd3d6", 1.25);
@@ -97,11 +106,11 @@ export class Stage {
   private last = 0;
   private cur: View;
   private swayCur = { x: 0, y: 0 };
-  private slow = 0;
-  private steps = 0;
-  private fixed = false;
-  /** The part of the full pixel ratio that is being drawn. */
-  private share = 1;
+  private pace = new Pace();
+  private going = false;
+  private drawn = 0;
+  /** What can wait until the picture has been moving for a while. */
+  private later: Array<() => void> = [];
   private full = 1;
   private size = { w: 1, h: 1 };
   private ray = new THREE.Raycaster();
@@ -114,7 +123,16 @@ export class Stage {
     readonly canvas: HTMLCanvasElement,
     private opts: { reduced?: boolean; dense?: boolean; night?: boolean } = {},
   ) {
-    this.renderer = new THREE.WebGLRenderer({ canvas, antialias: true, powerPreference: "high-performance" });
+    // without a graphics card behind it this would freeze the page; then the page shows its still picture
+    this.renderer = new THREE.WebGLRenderer({ canvas, antialias: true, powerPreference: "high-performance", failIfMajorPerformanceCaveat: true });
+    this.renderer.debug.checkShaderErrors = import.meta.env.DEV;
+    // not every browser owns up to it when asked that way
+    const gl = this.renderer.getContext();
+    const card = gl.getExtension("WEBGL_debug_renderer_info");
+    if (/swiftshader|llvmpipe|softpipe|basic render|software/i.test(String(gl.getParameter(card ? card.UNMASKED_RENDERER_WEBGL : gl.RENDERER)))) {
+      this.renderer.dispose();
+      throw new Error("no graphics card");
+    }
     this.renderer.toneMapping = THREE.NeutralToneMapping;
     this.renderer.autoClear = true;
     this.ripples = new Ripples(this.renderer);
@@ -123,6 +141,7 @@ export class Stage {
     this.rtReflect = rt(8, 8);
     this.rtRefract = rt(8, 8);
     this.rtShadow = rt(768, 576, false);
+    this.rtSea = new THREE.WebGLRenderTarget(8, 8);
     const shore = new THREE.TextureLoader().load(shoreUrl);
     shore.flipY = false;
     shore.generateMipmaps = true;
@@ -130,16 +149,17 @@ export class Stage {
     this.night = this.nightTarget = opts.night ? 1 : 0;
     setPaletteNight(this.night);
     this.water = createWater(
-      { ripple: this.ripples.texture, tile: this.tile, reflect: this.rtReflect.texture, refract: this.rtRefract.texture, shadow: this.rtShadow.texture, shore },
+      { ripple: this.ripples.texture, tile: this.tile, reflect: this.rtReflect.texture, refract: this.rtRefract.texture, shadow: this.rtShadow.texture, shore, sea: this.rtSea.texture },
       this.sun,
       this.shadowM,
       opts.dense ?? true,
     );
-    this.scene.add(this.water.sky, this.water.mesh, this.chain.mesh, this.drops.points, this.key, this.fill, this.front);
+    this.scene.add(this.water.sky, this.water.skin, this.chain.mesh, this.drops.points, this.key, this.fill, this.front);
     this.front.position.set(3, 5, 12);
     this.front.layers.enableAll();
     this.chain.mesh.layers.enable(1);
     this.key.layers.enableAll();
+    this.key.castShadow = true;
     this.fill.layers.enableAll();
     this.mirror.layers.set(1);
     this.sunCam.layers.set(1);
@@ -154,8 +174,11 @@ export class Stage {
     this.pmrem = new THREE.PMREMGenerator(this.renderer);
     this.cur = { ...this.view };
     this.relight();
-    this.prepareDusk();
+    this.soon(() => this.prepareDusk());
+    document.addEventListener("visibilitychange", this.seen);
   }
+
+  private seen = () => this.pace.again();
 
   addVessel(slip: Slip): Vessel {
     const v = new Vessel(slip);
@@ -182,9 +205,20 @@ export class Stage {
     return h;
   }
 
-  /** Build the map in the gaps between frames, then draw it once out of sight so that showing it costs nothing. */
+  /** Do something that nobody sees yet once the picture has been moving for a while. */
+  soon(f: () => void) {
+    if (this.drawn >= 90) f();
+    else this.later.push(f);
+  }
+
+  /** The map of the Golden Horn, once the first picture has had its time. */
   addLand(light: boolean) {
-    if (this.land) return;
+    this.soon(() => this.buildLand(light));
+  }
+
+  /** Build the map in the gaps between frames, then draw it once out of sight so that showing it costs nothing. */
+  private buildLand(light: boolean) {
+    if (this.land || this.gone) return;
     const land = (this.land = new Land(light));
     const work = land.build();
     const step = () => {
@@ -335,15 +369,21 @@ export class Stage {
 
   private applySize() {
     const { w, h } = this.size;
-    const dpr = Math.max(Math.min(0.85, this.full), this.full * this.share);
+    const dpr = Math.max(Math.min(0.7, this.full), this.full * this.pace.other);
     this.renderer.setPixelRatio(dpr);
     this.renderer.setSize(w, h, false);
     this.camera.aspect = w / h;
     const pw = Math.round(w * dpr);
     const ph = Math.round(h * dpr);
-    this.water.uniforms.uRes.value.set(pw, ph);
-    this.rtReflect.setSize(Math.round(pw / 2), Math.round(ph / 2));
-    this.rtRefract.setSize(Math.round(pw / 1.5), Math.round(ph / 1.5));
+    this.water.uniforms.uScreen.value.set(pw, ph);
+    const fine = Math.min(dpr, Math.min(SEA.fine, this.full, Math.sqrt(SEA.most / Math.max(1, w * h))) * this.pace.sea);
+    const sw = Math.max(1, Math.round(w * fine));
+    const sh = Math.max(1, Math.round(h * fine));
+    this.water.uniforms.uRes.value.set(sw, sh);
+    this.rtSea.setSize(sw, sh);
+    // only the water looks at these two, so they need no more points than it has
+    this.rtRefract.setSize(sw, sh);
+    this.rtReflect.setSize(Math.round(sw * 0.8), Math.round(sh * 0.8));
     this.drops.uniforms.uScale.value = ph * 1.5;
   }
 
@@ -386,18 +426,47 @@ export class Stage {
   }
 
   start() {
-    this.last = performance.now();
+    if (this.going || this.pace.hopeless) return;
+    this.going = true;
     const loop = (now: number) => {
       this.raf = requestAnimationFrame(loop);
       const raw = (now - this.last) / 1000;
       this.last = now;
       this.frame(Math.min(raw, 1 / 20), raw);
+      if (this.drawn < 90 && ++this.drawn === 2) this.up?.();
+      else if (this.drawn === 90) {
+        this.drawn++;
+        for (const f of this.later.splice(0)) f();
+      }
     };
-    this.raf = requestAnimationFrame(loop);
+    void (this.compiled ??= this.prepare()).then(() => {
+      if (this.gone || !this.going) return;
+      this.pace.again();
+      this.last = performance.now();
+      cancelAnimationFrame(this.raf);
+      this.raf = requestAnimationFrame(loop);
+    });
   }
 
   stop() {
+    this.going = false;
     cancelAnimationFrame(this.raf);
+  }
+
+  private compiled: Promise<unknown> | null = null;
+
+  /** Have the shaders of everything there is so far made ready beside the page, not in the middle of its first frame. */
+  prepare(): Promise<unknown> {
+    const g = this.renderer;
+    const make = (rt: THREE.WebGLRenderTarget | null, scene: THREE.Scene) => {
+      g.setRenderTarget(rt);
+      return g.compileAsync(scene, this.camera);
+    };
+    this.camera.layers.enableAll();
+    const all = Promise.all([make(this.rtSea, this.water.sea), make(this.rtRefract, this.scene), make(null, this.scene)]);
+    this.camera.layers.set(0);
+    // some browsers never say when they are done
+    return Promise.race([all.catch(() => undefined), new Promise((r) => window.setTimeout(r, 4000))]);
   }
 
   /** Jump the camera to where it is asked to be. */
@@ -405,27 +474,11 @@ export class Stage {
     Object.assign(this.cur, this.view);
   }
 
-  /**
-   * If the machine cannot keep up, give away pixels before smoothness. A phone saving its battery
-   * is held at 30 frames whatever is drawn, so when two steps down buy nothing the pixels come back.
-   */
-  private keepUp(raw: number) {
-    if (this.fixed || raw >= 0.2) return;
-    this.slow = raw > 1 / 42 ? this.slow + 1 : Math.max(0, this.slow - 0.5);
-    if (this.slow <= 24) return;
-    this.slow = 0;
-    if (this.steps === 2) {
-      this.share = 1;
-      this.fixed = true;
-    } else {
-      this.steps++;
-      this.share *= 0.8;
-    }
-    this.applySize();
-  }
-
   frame(dt: number, raw = dt) {
-    this.keepUp(raw);
+    if (this.pace.frame(raw * 1000)) {
+      if (this.pace.hopeless) return void this.tired?.();
+      this.applySize();
+    }
     this.time += dt;
     const t = this.time;
     this.director?.(dt, t);
@@ -486,7 +539,6 @@ export class Stage {
     }
     this.renderer.shadowMap.needsUpdate = false;
 
-    this.key.castShadow = true;
     this.key.position.copy(this.sun).multiplyScalar(300);
     this.key.color.copy(palette.sun);
     this.key.intensity = (2.5 - this.night * 1.3) * (1 - m * 0.12);
@@ -508,6 +560,27 @@ export class Stage {
     });
 
     this.draw();
+    if (this.pace.asks) this.clock();
+  }
+
+  /** Find out when the graphics card is done with what it has just been given. */
+  private clock() {
+    const g = this.renderer.getContext() as WebGL2RenderingContext;
+    const done = g.fenceSync(g.SYNC_GPU_COMMANDS_COMPLETE, 0);
+    if (!done) return;
+    g.flush();
+    const t0 = performance.now();
+    // messages, not timers: a browser that saves the battery lets those wait as well
+    const { port1, port2 } = new MessageChannel();
+    port1.onmessage = () => {
+      const ms = performance.now() - t0;
+      if (!this.gone && g.clientWaitSync(done, 0, 0) === g.TIMEOUT_EXPIRED && ms < 250) return port2.postMessage(0);
+      port1.close();
+      if (this.gone) return;
+      g.deleteSync(done);
+      this.pace.worked(ms);
+    };
+    port2.postMessage(0);
   }
 
   private draw() {
@@ -550,9 +623,12 @@ export class Stage {
     g.clear();
     g.render(scene, camera);
 
-    // the picture
+    // the picture: the sea first, then everything else around it
     passUniforms.uPass.value = PASS.main;
     camera.layers.set(0);
+    g.setRenderTarget(this.rtSea);
+    g.clear();
+    g.render(this.water.sea, camera);
     g.setRenderTarget(null);
     g.render(scene, camera);
   }
@@ -560,6 +636,7 @@ export class Stage {
   dispose() {
     this.gone = true;
     this.stop();
+    document.removeEventListener("visibilitychange", this.seen);
     this.lettering?.above.dispose();
     this.lettering?.below.texture.dispose();
     this.land?.dispose();
@@ -569,6 +646,7 @@ export class Stage {
     this.rtReflect.dispose();
     this.rtRefract.dispose();
     this.rtShadow.dispose();
+    this.rtSea.dispose();
     this.tile.dispose();
     for (const e of this.envs) e?.dispose();
     this.room.scene.traverse((o) => {
