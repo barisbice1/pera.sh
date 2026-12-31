@@ -1,0 +1,153 @@
+{
+  "network": "stellar:testnet",
+  "transaction": {
+    "memo": "pera grant",
+    "memo_bytes": "cGVyYSBncmFudA==",
+    "_links": {
+      "self": {
+        "href": "https://horizon-testnet.stellar.org/transactions/8280dee3bd320f314d3cc2c568cecdb506ca2355261133214b769f120d2cd2b7"
+      },
+      "account": {
+        "href": "https://horizon-testnet.stellar.org/accounts/GAYG4TLSAYTL2JDGXTZJI2HFEO43BAYYPVW3IQKFQJLVZXS2436IDTXN"
+      },
+      "ledger": {
+        "href": "https://horizon-testnet.stellar.org/ledgers/6540140"
+      },
+      "operations": {
+        "href": "https://horizon-testnet.stellar.org/transactions/8280dee3bd320f314d3cc2c568cecdb506ca2355261133214b769f120d2cd2b7/operations{?cursor,limit,order}",
+        "templated": true
+      },
+      "effects": {
+        "href": "https://horizon-testnet.stellar.org/transactions/8280dee3bd320f314d3cc2c568cecdb506ca2355261133214b769f120d2cd2b7/effects{?cursor,limit,order}",
+        "templated": true
+      },
+      "precedes": {
+        "href": "https://horizon-testnet.stellar.org/transactions?order=asc&cursor=28089687411273728"
+      },
+      "succeeds": {
+        "href": "https://horizon-testnet.stellar.org/transactions?order=desc&cursor=28089687411273728"
+      },
+      "transaction": {
+        "href": "https://horizon-testnet.stellar.org/transactions/8280dee3bd320f314d3cc2c568cecdb506ca2355261133214b769f120d2cd2b7"
+      }
+    },
+    "id": "8280dee3bd320f314d3cc2c568cecdb506ca2355261133214b769f120d2cd2b7",
+    "paging_token": "28089687411273728",
+    "successful": true,
+    "hash": "8280dee3bd320f314d3cc2c568cecdb506ca2355261133214b769f120d2cd2b7",
+    "ledger": 6540140,
+    "created_at": "2026-12-31T13:39:22Z",
+    "source_account": "GAYG4TLSAYTL2JDGXTZJI2HFEO43BAYYPVW3IQKFQJLVZXS2436IDTXN",
+    "source_account_sequence": "28089429713223683",
+    "fee_account": "GAYG4TLSAYTL2JDGXTZJI2HFEO43BAYYPVW3IQKFQJLVZXS2436IDTXN",
+    "fee_charged": "100",
+    "max_fee": "100",
+    "operation_count": 1,
+    "envelope_xdr": "AAAAAgAAAAAwbk1yBia9JGa88pRo5SO5sIMYfW20QUWCV1zeWub8gQAAAGQAY8swAAAAAwAAAAEAAAAAAAAAAAAAAABrNlwzAAAAAQAAAApwZXJhIGdyYW50AAAAAAABAAAAAAAAAAoAAAAKcGVyYS5ncmFudAAAAAAAAQAAACBCP4V/uStcTWao9KrzFkZBjvQB7DqME7V6mrsz6WJPQAAAAAAAAAABWub8gQAAAEAGYVhcFO88pgfodt+B/ywjH7WGGb9MfWYjPnOZogRFhyiZVbiEcr9pnqM26/IiqvQCbriMVT5CMrJWGOkoYhUI",
+    "result_xdr": "AAAAAAAAAGQAAAAAAAAAAQAAAAAAAAAKAAAAAAAAAAA=",
+    "fee_meta_xdr": "AAAAAgAAAAMAY8tdAAAAAAAAAAAwbk1yBia9JGa88pRo5SO5sIMYfW20QUWCV1zeWub8gQAAABdFe/a4AGPLMAAAAAIAAAABAAAAAAAAAAAAAAAAAQAAAAAAAAAAAAABAAAAAAAAAAAAAAAAAAAAAAAAAAIAAAAAAAAAAAAAAAAAAAADAAAAAABjy10AAAAAazZavwAAAAAAAAABAGPLbAAAAAAAAAAAMG5NcgYmvSRmvPKUaOUjubCDGH1ttEFFgldc3lrm/IEAAAAXRXv2VABjyzAAAAACAAAAAQAAAAAAAAAAAAAAAAEAAAAAAAAAAAAAAQAAAAAAAAAAAAAAAAAAAAAAAAACAAAAAAAAAAAAAAAAAAAAAwAAAAAAY8tdAAAAAGs2Wr8AAAAA",
+    "memo_type": "text",
+    "signatures": [
+      "BmFYXBTvPKYH6Hbfgf8sIx+1hhm/TH1mIz5zmaIERYcomVW4hHK/aZ6jNuvyIqr0Am64jFU+QjKyVhjpKGIVCA=="
+    ],
+    "preconditions": {
+      "timebounds": {
+        "min_time": "0",
+        "max_time": "1798724659"
+      }
+    }
+  },
+  "operations": [
+    {
+      "_links": {
+        "self": {
+          "href": "https://horizon-testnet.stellar.org/operations/28089687411273729"
+        },
+        "transaction": {
+          "href": "https://horizon-testnet.stellar.org/transactions/8280dee3bd320f314d3cc2c568cecdb506ca2355261133214b769f120d2cd2b7"
+        },
+        "effects": {
+          "href": "https://horizon-testnet.stellar.org/operations/28089687411273729/effects"
+        },
+        "succeeds": {
+          "href": "https://horizon-testnet.stellar.org/effects?order=desc&cursor=28089687411273729"
+        },
+        "precedes": {
+          "href": "https://horizon-testnet.stellar.org/effects?order=asc&cursor=28089687411273729"
+        }
+      },
+      "id": "28089687411273729",
+      "paging_token": "28089687411273729",
+      "transaction_successful": true,
+      "source_account": "GAYG4TLSAYTL2JDGXTZJI2HFEO43BAYYPVW3IQKFQJLVZXS2436IDTXN",
+      "type": "manage_data",
+      "type_i": 10,
+      "created_at": "2026-12-31T13:39:22Z",
+      "transaction_hash": "8280dee3bd320f314d3cc2c568cecdb506ca2355261133214b769f120d2cd2b7",
+      "name": "pera.grant",
+      "value": "Qj+Ff7krXE1mqPSq8xZGQY70Aew6jBO1epq7M+liT0A="
+    }
+  ],
+  "effects": [
+    {
+      "_links": {
+        "operation": {
+          "href": "https://horizon-testnet.stellar.org/operations/28089687411273729"
+        },
+        "succeeds": {
+          "href": "https://horizon-testnet.stellar.org/effects?order=desc&cursor=28089687411273729-1"
+        },
+        "precedes": {
+          "href": "https://horizon-testnet.stellar.org/effects?order=asc&cursor=28089687411273729-1"
+        }
+      },
+      "id": "0028089687411273729-0000000001",
+      "paging_token": "28089687411273729-1",
+      "account": "GAYG4TLSAYTL2JDGXTZJI2HFEO43BAYYPVW3IQKFQJLVZXS2436IDTXN",
+      "type": "data_created",
+      "type_i": 40,
+      "created_at": "2026-12-31T13:39:22Z",
+      "name": "pera.grant",
+      "value": "Qj+Ff7krXE1mqPSq8xZGQY70Aew6jBO1epq7M+liT0A="
+    }
+  ],
+  "grant_rules": [
+    {
+      "url": "https://api.pera.sh/v1/public/grants/423f857fb92b5c4d66a8f4aaf31646418ef401ec3a8c13b57a9abb33e9624f40",
+      "body": {
+        "rules": {
+          "daily": {
+            "CBIELTK6YBZJU5UP2WWQEUCYKLPU6AUNZ2BQ4WWFEIE3USCIHMXQDAMA": "50000000",
+            "CDLZFC3SYJYDZT7K67VZ75HPJVIEUVNIXF47ZG2FB2RMQQVU2HHGCYSC": "1000000000"
+          },
+          "wallet": "GAYG4TLSAYTL2JDGXTZJI2HFEO43BAYYPVW3IQKFQJLVZXS2436IDTXN",
+          "network": "stellar:testnet",
+          "perCall": {
+            "CBIELTK6YBZJU5UP2WWQEUCYKLPU6AUNZ2BQ4WWFEIE3USCIHMXQDAMA": "10000000",
+            "CDLZFC3SYJYDZT7K67VZ75HPJVIEUVNIXF47ZG2FB2RMQQVU2HHGCYSC": "100000000"
+          },
+          "version": 1,
+          "signerId": "td6djl3exg2t4vljdi1hi9aw",
+          "autoTools": [
+            "pay"
+          ],
+          "createdAt": "2026-12-31T13:39:19.640Z",
+          "expiresAt": "2027-01-01T13:39:19.640Z",
+          "payPayees": [],
+          "payDomains": [
+            "x402.pera.sh"
+          ],
+          "writeContracts": [],
+          "agentTokenHashes": [
+            "c5d29614b014f66d5889bfd60f53cb1067f0e4e3db6d885f29e71e8083797357"
+          ],
+          "bridgeDestination": null
+        },
+        "rulesHash": "423f857fb92b5c4d66a8f4aaf31646418ef401ec3a8c13b57a9abb33e9624f40",
+        "status": "ended",
+        "manageDataTx": "8280dee3bd320f314d3cc2c568cecdb506ca2355261133214b769f120d2cd2b7",
+        "explorer": "https://stellar.expert/explorer/testnet/tx/8280dee3bd320f314d3cc2c568cecdb506ca2355261133214b769f120d2cd2b7"
+      }
+    }
+  ]
+}

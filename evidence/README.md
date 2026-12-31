@@ -2,7 +2,7 @@
 
 `evidence/evidence.json` lists every testnet transaction and link that proves a SOW item (plan 10, SOW §6.1). `pnpm evidence:verify` checks each entry, keeps the chain's JSON for each verified transaction in `evidence/tx/<hash>.json` and writes [docs/evidence.md](../docs/evidence.md).
 
-The manifest has no transactions yet. The link entries (demo, test report, video, D1 recording, npm package, hackathon deletion commit) are added when their URLs exist: a placeholder would only fail the link check.
+The table at the top of [docs/evidence.md](../docs/evidence.md) says which items still have no entry. The link entries (video, D1 recording, npm package, hackathon deletion commit) are added when their URLs exist: a placeholder would only fail the link check.
 
 ## Running it
 
