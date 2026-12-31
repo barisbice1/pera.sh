@@ -12,10 +12,19 @@ import { coinsFor } from "@/scene/hoard";
 import { Stage } from "@/scene/stage";
 import type { Vessel } from "@/scene/vessel";
 
-const BERTHS = [4.4, 0.2, 8.4, -4, -8.2];
+/** The most boats that lie at the chain at one time. */
+const MOST = 5;
 // a phone shows three boats side by side and says how many wait in words
 const NARROW = [0, 2.75, -2.75];
-const MIDDLE = [3.4, 0, 6.7, -3.4, -6.7];
+
+/** Places at the chain for water that is seen `half` to each side of the middle: only as many as
+ *  show a whole boat. They are taken from the right, because the words are on the left. */
+function places(half: number): number[] {
+  const end = half - 1.9;
+  const n = Math.min(MOST, Math.max(3, Math.floor((2 * end) / 3.3) + 1));
+  const gap = Math.min(4.2, (2 * end) / (n - 1));
+  return Array.from({ length: n }, (_, i) => (i - (n - 1) / 2) * gap).sort((a, b) => Math.abs(a - 3) - Math.abs(b - 3));
+}
 
 export function hull(a: Approval): string {
   const out = Object.entries(a.card.outflows).sort((x, y) => (assetCode(x[0]) === "XLM" ? 1 : 0) - (assetCode(y[0]) === "XLM" ? 1 : 0))[0];
@@ -40,9 +49,26 @@ class Boats {
   constructor(
     readonly stage: Stage,
     private onMove: (tags: Tag[]) => void,
-    private berths = BERTHS,
+    private berths: number[],
   ) {
     stage.director = (dt, t) => this.tick(dt, t);
+  }
+
+  /** The water has another width: everyone moves up, and a boat without a place is taken off it. */
+  moor(berths: number[]) {
+    if (berths.length === this.berths.length && berths.every((x, i) => Math.abs(x - this.berths[i]!) < 0.05)) return;
+    this.berths = berths;
+    for (const [id, b] of this.at) {
+      if (b.leaving) continue;
+      const x = berths[b.berth];
+      if (x === undefined) {
+        this.stage.removeVessel(b.v);
+        this.at.delete(id);
+        continue;
+      }
+      b.v.restHeading = x > 0 ? -1.0 : 1.0;
+      b.v.sailTo(x, -3.1, 3);
+    }
   }
 
   sync(open: Approval[], fate: (id: string) => "passed" | "gone") {
@@ -141,7 +167,7 @@ export function Harbour({ open, down, fate, onPick, className, children }: { ope
         const e = tags.current.get(t.id);
         if (e) e.style.transform = `translate3d(${t.x}px,${t.y}px,0) translate(-50%,-100%)`;
       }
-    }, el.clientWidth < 640 ? NARROW : el.clientWidth < 960 ? MIDDLE : BERTHS);
+    }, NARROW);
     boats.current = b;
     b.down = latest.current.down;
     stage.addHoard({ w: 9, l: 6, r: 0.31, spread: 2.9 });
@@ -165,13 +191,20 @@ export function Harbour({ open, down, fate, onPick, className, children }: { ope
       measure();
       const wide = r.width / r.height > 1.9;
       stage.resize(r.width, r.height);
-      Object.assign(stage.view, wide ? { x: 0, y: 4.2, z: 13, lx: 0, ly: 1.5, lz: -2, fov: 25 } : { x: 0, y: 5.2, z: 14, lx: 0, ly: 1.7, lz: -2, fov: 32 });
+      const v = wide ? { x: 0, y: 4.2, z: 13, lx: 0, ly: 1.5, lz: -2, fov: 25 } : { x: 0, y: 5.2, z: 14, lx: 0, ly: 1.7, lz: -2, fov: 32 };
+      Object.assign(stage.view, v);
+      // from the camera to where the boats wait, and what it sees there
+      const far = v.z + 3.1;
+      b.moor(r.width < 640 ? NARROW : places(Math.tan((v.fov * Math.PI) / 360) * far * (r.width / r.height)));
       stage.hoard!.at.set(0, wide ? -1.55 : 0.1);
       stage.cut();
     };
     layout();
     b.sync(latest.current.open, latest.current.fate);
-    const ro = new ResizeObserver(layout);
+    const ro = new ResizeObserver(() => {
+      layout();
+      b.sync(latest.current.open, latest.current.fate);
+    });
     ro.observe(el);
     const move = (e: PointerEvent) => {
       const r = c.getBoundingClientRect();
@@ -228,7 +261,7 @@ export function Harbour({ open, down, fate, onPick, className, children }: { ope
   return (
     <div ref={box} className={cn("@container relative isolate overflow-clip rounded-[18px] bg-aqua dark:bg-[#0a4a54]", className)}>
       <canvas ref={canvas} aria-hidden className={cn("absolute inset-0 size-full transition-opacity duration-700", ready ? "opacity-100" : "opacity-0")} />
-      {(onPick ? open.slice(0, BERTHS.length) : []).map((a) => (
+      {(onPick ? open.slice(0, MOST) : []).map((a) => (
         <button
           key={a.id}
           type="button"
