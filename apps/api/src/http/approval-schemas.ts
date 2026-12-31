@@ -152,6 +152,7 @@ export const ApprovalViewSchema = z
     id: z.string(),
     operationId: z.string(),
     tool: ToolSchema,
+    assistant: z.string().nullable().describe("The name the owner gave the assistant that asks; null when its token is gone."),
     status: z.enum(APPROVAL_STATUSES),
     step: z.number().int().min(0),
     card: ApprovalCardSchema,

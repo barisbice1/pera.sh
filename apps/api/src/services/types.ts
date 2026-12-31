@@ -83,6 +83,8 @@ export interface ApprovalView {
   id: string;
   operationId: string;
   tool: Tool;
+  /** The name the owner gave the assistant that asks; null when its token is gone. */
+  assistant: string | null;
   status: ApprovalStatus;
   step: number;
   card: ApprovalCard;

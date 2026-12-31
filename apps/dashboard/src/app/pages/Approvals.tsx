@@ -281,7 +281,7 @@ function Ask({ a, after }: { a: Approval; after: number }) {
       <div className="lg:overflow-y-auto lg:px-9 lg:pt-8 lg:[@media(max-height:760px)]:pt-6">
         <div className="flex items-center gap-3.5">
           <RequestMark paper tool={a.tool} outflows={c.outflows} className="size-11" />
-          <p className="text-[16px] font-[560] text-paper-2">An assistant asks to</p>
+          <p className="min-w-0 truncate text-[16px] font-[560] text-paper-2">{a.assistant ?? "An assistant"} asks to</p>
         </div>
         <h1 className="mt-4 lg:[@media(max-height:760px)]:mt-3 lg:[@media(max-height:760px)]:text-[29px] font-display text-[clamp(27px,5vw,38px)] leading-[1.05] font-[740] tracking-[-0.03em] [overflow-wrap:anywhere] lg:text-[34px]">{titleOf(c)}</h1>
         <p className="mt-5 lg:[@media(max-height:760px)]:mt-3 text-[15px] text-paper-2">Its reason, word for word</p>

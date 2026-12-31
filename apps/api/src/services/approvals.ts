@@ -16,6 +16,7 @@ import {
   getApproval,
   getApprovalByOperation,
   getOperation,
+  listAgentTokensByIds,
   listApprovals,
   listApprovalsPastSignatureDeadline,
   listChainTxs,
@@ -228,10 +229,12 @@ export function createApprovalsService(ctx: AppContext, deps: { events: EventsSe
 
   async function view(a: CardApproval, known?: Operation | null): Promise<ApprovalView> {
     const op = known ?? (await getOperation(ctx.db, a.userId, a.operationId));
+    const [token] = op?.tokenId ? await listAgentTokensByIds(ctx.db, a.userId, [op.tokenId]) : [];
     return {
       id: a.id,
       operationId: a.operationId,
       tool: op?.tool ?? a.card.tool,
+      assistant: token?.name ?? null,
       status: a.status,
       step: a.step,
       card: a.card,

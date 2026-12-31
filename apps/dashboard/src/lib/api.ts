@@ -38,6 +38,8 @@ export interface Approval {
   id: string;
   operationId: string;
   tool: Tool;
+  /** The name you gave the assistant that asks. */
+  assistant?: string | null;
   status: ApprovalStatus;
   step: number;
   card: Card;

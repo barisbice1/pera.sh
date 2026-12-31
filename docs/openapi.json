@@ -1069,6 +1069,7 @@
                     "value": {
                       "items": [
                         {
+                          "assistant": "Claude Code",
                           "card": {
                             "createdAt": "2026-12-14T12:00:14.000Z",
                             "effects": [
@@ -1240,6 +1241,7 @@
                           "tool": "bridge"
                         },
                         {
+                          "assistant": "Claude Code",
                           "card": {
                             "createdAt": "2026-12-14T12:00:13.000Z",
                             "effects": [
@@ -1424,6 +1426,7 @@
                   "signCard": {
                     "summary": "Sign card",
                     "value": {
+                      "assistant": "Claude Code",
                       "card": {
                         "createdAt": "2026-12-14T12:01:07.000Z",
                         "effects": [
@@ -1601,6 +1604,7 @@
                   "swapCard": {
                     "summary": "Swap card",
                     "value": {
+                      "assistant": "Claude Code",
                       "card": {
                         "createdAt": "2026-12-14T12:01:08.000Z",
                         "effects": [
@@ -1824,6 +1828,7 @@
                   "twoStepBridgeCard": {
                     "summary": "Two step bridge card",
                     "value": {
+                      "assistant": "Claude Code",
                       "card": {
                         "createdAt": "2026-12-14T12:00:14.000Z",
                         "effects": [
@@ -2071,6 +2076,7 @@
                     "summary": "Bridge prepare",
                     "value": {
                       "approval": {
+                        "assistant": "Claude Code",
                         "card": {
                           "createdAt": "2026-12-14T12:00:18.000Z",
                           "effects": [
@@ -2254,6 +2260,7 @@
                     "summary": "Pay prepare",
                     "value": {
                       "approval": {
+                        "assistant": "Claude Code",
                         "card": {
                           "createdAt": "2026-12-14T12:00:15.000Z",
                           "effects": [
@@ -2395,6 +2402,7 @@
                     "summary": "Write prepare",
                     "value": {
                       "approval": {
+                        "assistant": "Claude Code",
                         "card": {
                           "createdAt": "2026-12-14T12:00:08.000Z",
                           "effects": [
@@ -2586,6 +2594,7 @@
                   "rejected": {
                     "summary": "Rejected",
                     "value": {
+                      "assistant": "Claude Code",
                       "card": {
                         "createdAt": "2026-12-14T12:00:53.000Z",
                         "effects": [
@@ -2903,6 +2912,7 @@
                   "bridgeSignatures": {
                     "summary": "Bridge signatures",
                     "value": {
+                      "assistant": "Claude Code",
                       "card": {
                         "createdAt": "2026-12-14T12:00:19.000Z",
                         "effects": [
@@ -3184,6 +3194,7 @@
                   "bridgeSignatures2": {
                     "summary": "Bridge signatures2",
                     "value": {
+                      "assistant": "Claude Code",
                       "card": {
                         "createdAt": "2026-12-14T12:00:19.000Z",
                         "effects": [
@@ -3480,6 +3491,7 @@
                   "paySignatures": {
                     "summary": "Pay signatures",
                     "value": {
+                      "assistant": "Claude Code",
                       "card": {
                         "createdAt": "2026-12-14T12:00:15.000Z",
                         "effects": [
@@ -3638,6 +3650,7 @@
                   "writeSignatures": {
                     "summary": "Write signatures",
                     "value": {
+                      "assistant": "Claude Code",
                       "card": {
                         "createdAt": "2026-12-14T12:00:08.000Z",
                         "effects": [
@@ -6914,6 +6927,13 @@
         "additionalProperties": false,
         "description": "An approval as the dashboard sees it.",
         "properties": {
+          "assistant": {
+            "description": "The name the owner gave the assistant that asks; null when its token is gone.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
           "card": {
             "$ref": "#/components/schemas/ApprovalCard"
           },
@@ -7006,6 +7026,7 @@
           "id",
           "operationId",
           "tool",
+          "assistant",
           "status",
           "step",
           "card",
@@ -8158,6 +8179,13 @@
         "additionalProperties": false,
         "description": "POST /v1/approvals/{id}/signatures: the approval after the step, and whether another step follows.",
         "properties": {
+          "assistant": {
+            "description": "The name the owner gave the assistant that asks; null when its token is gone.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
           "card": {
             "$ref": "#/components/schemas/ApprovalCard"
           },
@@ -8254,6 +8282,7 @@
           "id",
           "operationId",
           "tool",
+          "assistant",
           "status",
           "step",
           "card",
