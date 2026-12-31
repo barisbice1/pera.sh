@@ -16,12 +16,17 @@ import { Button } from "@/ui/Button";
 
 import { LINES, NEVER, REQUESTS, TOOLS } from "./copy";
 import { Nav } from "./Nav";
+import { still } from "./still";
 import { ACTS, Story } from "./story";
 import { Stream } from "./Stream";
 import { ui, useUi } from "./ui";
 
 /** How far you scroll through each act, in screens. The next one is already in place when it ends. */
 const TALL: Record<(typeof ACTS)[number], number> = { hero: 1, read: 2.1, tools: 1.25, tide: 1.6, never: 1.35, horn: 1.6, begin: 1 };
+// both are needed before the first picture, so they are asked for before the page is even put together
+const font = loadDisplayFont();
+new Image().src = still(document.documentElement.classList.contains("dark"), true);
+
 /** Where in an act the bar at the top takes you. */
 const LAND: Partial<Record<number, number>> = { 1: 0.24, 2: 0.42, 4: 0.4, 5: 0.62 };
 
@@ -33,6 +38,8 @@ export function Landing() {
   const story = useRef<Story | null>(null);
   const lenis = useRef<Lenis | null>(null);
   const [flat, setFlat] = useState(false);
+  /** the scene lies over its still picture, which has done its work */
+  const [settled, setSettled] = useState(false);
   const { theme } = useTheme();
   const dusk = useUi((s) => s.dusk);
   const ready = useUi((s) => s.ready);
@@ -61,14 +68,21 @@ export function Landing() {
       });
     }
 
-    void loadDisplayFont().then(() => {
-      if (dead || !canvas.current) return;
-      try {
-        stage = new Stage(canvas.current, { reduced, dense: window.innerWidth > 700, night: document.documentElement.classList.contains("dark") });
-      } catch {
+    try {
+      stage = new Stage(canvas.current!, { reduced, dense: window.innerWidth > 700, night: document.documentElement.classList.contains("dark") });
+      void stage.prepare();
+    } catch {
+      setFlat(true);
+    }
+    void font.then(() => {
+      if (dead || !stage) return;
+      stage.tired = () => {
+        story.current = null;
+        stage?.dispose();
+        stage = null;
+        ui.set({ ready: false });
         setFlat(true);
-        return;
-      }
+      };
       const s = new Story(stage, reduced);
       story.current = s;
       s.baseNight = document.documentElement.classList.contains("dark") ? 1 : 0;
@@ -101,7 +115,7 @@ export function Landing() {
       };
       if (import.meta.env.DEV) Object.assign(window, { stage, story: s });
       stage.start();
-      s.warm();
+      stage.soon(() => s.warm());
       const move = (e: PointerEvent) => stage?.movePointer(e.clientX, e.clientY);
       let w = window.innerWidth;
       const resize = () => {
@@ -147,7 +161,8 @@ export function Landing() {
   return (
     <div className={cn("relative text-ink transition-colors duration-700", dusk && "dark")}>
       <div className="fixed inset-0 bg-[linear-gradient(#def3f4,#7fc9cd)] dark:bg-[linear-gradient(#041a20,#0a4a54)]">
-        <canvas ref={canvas} className={cn("block h-[100lvh] w-full transition-opacity duration-700", ready ? "opacity-100" : "opacity-0")} aria-hidden />
+        {!settled && <img src={still(theme === "dark", !flat)} alt="" className="absolute inset-x-0 top-0 h-[100lvh] w-full object-cover" />}
+        <canvas ref={canvas} onTransitionEnd={() => ready && setSettled(true)} className={cn("relative block h-[100lvh] w-full transition-opacity duration-700", ready ? "opacity-100" : "opacity-0")} aria-hidden />
       </div>
 
       <Nav onOpen={open} to={to} />
