@@ -83,6 +83,282 @@
       "grant_rules_url": "https://api.pera.sh/v1/public/grants/423f857fb92b5c4d66a8f4aaf31646418ef401ec3a8c13b57a9abb33e9624f40"
     },
     {
+      "type": "tx",
+      "id": "gate-signer",
+      "mode": "spike",
+      "title": "pera's key signs for the wallet while the owner lets it",
+      "sow": "Week 1",
+      "network": "stellar:testnet",
+      "hash": "607fa2fe677e3e1dd6fdf6b2db6f4975eec5366c24122084e4bb41516ca0633d",
+      "explorer": "https://stellar.expert/explorer/testnet/tx/607fa2fe677e3e1dd6fdf6b2db6f4975eec5366c24122084e4bb41516ca0633d",
+      "date": "2027-01-01",
+      "owner": "GAYG4TLSAYTL2JDGXTZJI2HFEO43BAYYPVW3IQKFQJLVZXS2436IDTXN",
+      "expect": {
+        "op": "payment",
+        "recipient": "GAYG4TLSAYTL2JDGXTZJI2HFEO43BAYYPVW3IQKFQJLVZXS2436IDTXN"
+      }
+    },
+    {
+      "type": "tx",
+      "id": "ask-sign",
+      "mode": "ask",
+      "title": "A transaction the assistant brought, signed by the owner",
+      "sow": "D2.2, O6",
+      "network": "stellar:testnet",
+      "hash": "1534c3205b9a32a495e6ecbcd344d1c701b4a6f14883902dce1214544336e824",
+      "explorer": "https://stellar.expert/explorer/testnet/tx/1534c3205b9a32a495e6ecbcd344d1c701b4a6f14883902dce1214544336e824",
+      "date": "2027-01-01",
+      "owner": "GAYG4TLSAYTL2JDGXTZJI2HFEO43BAYYPVW3IQKFQJLVZXS2436IDTXN",
+      "expect": {
+        "op": "payment",
+        "recipient": "GAYG4TLSAYTL2JDGXTZJI2HFEO43BAYYPVW3IQKFQJLVZXS2436IDTXN"
+      },
+      "tool": "sign",
+      "operation_id": "cde9eb56-b19f-4400-8f9c-1af8cb60a3f2",
+      "approval_id": "436bc278-d850-4eda-9291-8b1a8c8ba89e",
+      "mcp_client": {
+        "name": "claude-code",
+        "version": "2.1"
+      },
+      "reason": "Sign and send the test payment I prepared: 1 XLM back to your own wallet",
+      "note": "Called through a short MCP client script."
+    },
+    {
+      "type": "tx",
+      "id": "ask-write",
+      "mode": "ask",
+      "title": "A note on the demo contract, approved by the owner",
+      "sow": "D2.3, O6",
+      "network": "stellar:testnet",
+      "hash": "bad05d6d95d89d3cf9f931c50078144ac9a982058e805ac03b79261ce02f8e43",
+      "explorer": "https://stellar.expert/explorer/testnet/tx/bad05d6d95d89d3cf9f931c50078144ac9a982058e805ac03b79261ce02f8e43",
+      "date": "2027-01-01",
+      "owner": "GAYG4TLSAYTL2JDGXTZJI2HFEO43BAYYPVW3IQKFQJLVZXS2436IDTXN",
+      "expect": {
+        "op": "invoke_host_function",
+        "contract": "CDYL5RROOS6CFAKC5KXVPX73RHQ2IGKQQFBGL6BJQPMTDQDLWXVBX5PJ",
+        "function": "ping"
+      },
+      "tool": "write",
+      "operation_id": "84e5d1b0-f0f5-46aa-b2e6-e7656ca3339b",
+      "approval_id": "1e570a93-422e-4b16-af93-f5332a74a7cf",
+      "mcp_client": {
+        "name": "claude-code",
+        "version": "2.1"
+      },
+      "reason": "Leave a note on the demo contract. It moves no money.",
+      "note": "Called through a short MCP client script."
+    },
+    {
+      "type": "tx",
+      "id": "ask-swap",
+      "mode": "ask",
+      "title": "2 XLM for test USDC on Soroswap, approved by the owner",
+      "sow": "D2.4, O6",
+      "network": "stellar:testnet",
+      "hash": "e72fcf663949dbf028d77544533b17ec2b1979b4f13814de1a683f7c40bfa53b",
+      "explorer": "https://stellar.expert/explorer/testnet/tx/e72fcf663949dbf028d77544533b17ec2b1979b4f13814de1a683f7c40bfa53b",
+      "date": "2027-01-01",
+      "owner": "GAYG4TLSAYTL2JDGXTZJI2HFEO43BAYYPVW3IQKFQJLVZXS2436IDTXN",
+      "expect": {
+        "op": "invoke_host_function",
+        "contract": "CCJUD55AG6W5HAI5LRVNKAE5WDP5XGZBUDS5WNTIVDU7O264UZZE7BRD",
+        "function": "swap_exact_tokens_for_tokens",
+        "recipient": "GAYG4TLSAYTL2JDGXTZJI2HFEO43BAYYPVW3IQKFQJLVZXS2436IDTXN"
+      },
+      "tool": "swap",
+      "operation_id": "bff543f0-2cbf-4101-a768-0e84ad826177",
+      "route": "soroswap",
+      "approval_id": "160e5481-40f1-4d91-be9b-0c18d0f1c700",
+      "mcp_client": {
+        "name": "claude-code",
+        "version": "2.1"
+      },
+      "reason": "Turn a little XLM into Soroswap test USDC to try the Soroswap route",
+      "note": "Called through a short MCP client script."
+    },
+    {
+      "type": "tx",
+      "id": "ask-bridge",
+      "mode": "ask",
+      "title": "0.5 USDC burned for Base Sepolia, approved by the owner",
+      "sow": "D2.5, O6",
+      "network": "stellar:testnet",
+      "hash": "3b4cbe06861647d1f31f5e55a6c72f4e9ad1d6a902208785f3406ee24fa1f182",
+      "explorer": "https://stellar.expert/explorer/testnet/tx/3b4cbe06861647d1f31f5e55a6c72f4e9ad1d6a902208785f3406ee24fa1f182",
+      "date": "2027-01-01",
+      "owner": "GAYG4TLSAYTL2JDGXTZJI2HFEO43BAYYPVW3IQKFQJLVZXS2436IDTXN",
+      "expect": {
+        "op": "invoke_host_function",
+        "contract": "CDNG7HXAPBWICI2E3AUBP3YZWZELJLYSB6F5CC7WLDTLTHVM74SLRTHP",
+        "function": "deposit_for_burn",
+        "recipient": "0x521af1b34aa0acde1bfac08bcabc5b6cf25197d1"
+      },
+      "tool": "bridge",
+      "operation_id": "9233f02e-bc94-49fd-be91-46dc8ae2f6a7",
+      "bridge": {
+        "iris": "https://iris-api-sandbox.circle.com/v2/messages/27?transactionHash=3b4cbe06861647d1f31f5e55a6c72f4e9ad1d6a902208785f3406ee24fa1f182",
+        "mint": "0x9fc7583fd3759e8a49fbcd0b800e76e775f264870b4e55ed6c5f410decabc606",
+        "evm_address": "0x521af1b34aa0acde1bfac08bcabc5b6cf25197d1",
+        "registration": {
+          "message": "pera:bridge-destination\nRegister this EVM address as the only destination for USDC bridged out of my pera wallet.\nStellar account: GAYG4TLSAYTL2JDGXTZJI2HFEO43BAYYPVW3IQKFQJLVZXS2436IDTXN\nEVM address: 0x521af1b34aa0acde1bfac08bcabc5b6cf25197d1\nNetwork: Base Sepolia (CCTP domain 6)\nNonce: df7e1bbd1b92d09fb8df6584b2b63d88\nIssued at: 2027-01-01T11:52:41.337Z",
+          "signature": "fEgauQ/mZNTFxE3iBqDwLCVE+eNXsUy0AnwX4s2sUFl6gjw01+LvNerMQnJPtbJBanHqA1B0UT7xiOlzoHPdDg=="
+        }
+      },
+      "approval_id": "64678056-7433-45b5-90ed-987a1c97a307",
+      "mcp_client": {
+        "name": "claude-code",
+        "version": "2.1"
+      },
+      "reason": "Move 0.5 USDC to your own address on Base Sepolia",
+      "note": "Called through a short MCP client script."
+    },
+    {
+      "type": "tx",
+      "id": "ask-mint",
+      "mode": "relayer",
+      "title": "The relayer mints the approved 0.5 USDC on Base Sepolia",
+      "sow": "D2.6",
+      "network": "base-sepolia",
+      "hash": "0x9fc7583fd3759e8a49fbcd0b800e76e775f264870b4e55ed6c5f410decabc606",
+      "explorer": "https://sepolia.basescan.org/tx/0x9fc7583fd3759e8a49fbcd0b800e76e775f264870b4e55ed6c5f410decabc606",
+      "date": "2027-01-01",
+      "tool": "bridge",
+      "operation_id": "9233f02e-bc94-49fd-be91-46dc8ae2f6a7"
+    },
+    {
+      "type": "tx",
+      "id": "grant-all",
+      "mode": "owner",
+      "title": "The owner writes the hash of the rules for all five tools",
+      "sow": "D2.9",
+      "network": "stellar:testnet",
+      "hash": "5f3aca37278779c7514c73ef462b1bcc4cd9017ff50a5182c14ebe888a1fcf80",
+      "explorer": "https://stellar.expert/explorer/testnet/tx/5f3aca37278779c7514c73ef462b1bcc4cd9017ff50a5182c14ebe888a1fcf80",
+      "date": "2027-01-01",
+      "owner": "GAYG4TLSAYTL2JDGXTZJI2HFEO43BAYYPVW3IQKFQJLVZXS2436IDTXN",
+      "expect": {
+        "op": "manage_data"
+      },
+      "rules_hash": "a172f3a10dfefdfbfa9f7847878f37396d95d5f1a416fe747b1ce664a6410fac"
+    },
+    {
+      "type": "tx",
+      "id": "auto-sign",
+      "mode": "auto",
+      "title": "A transaction the assistant brought, inside the auto rules",
+      "sow": "D2.2, D2.9, O6",
+      "network": "stellar:testnet",
+      "hash": "63db6badf81e84ba15629d3b2d97d74b549f0628a55bd2e9d6ea5abde84acc77",
+      "explorer": "https://stellar.expert/explorer/testnet/tx/63db6badf81e84ba15629d3b2d97d74b549f0628a55bd2e9d6ea5abde84acc77",
+      "date": "2027-01-01",
+      "owner": "GAYG4TLSAYTL2JDGXTZJI2HFEO43BAYYPVW3IQKFQJLVZXS2436IDTXN",
+      "expect": {
+        "op": "payment",
+        "recipient": "GAYG4TLSAYTL2JDGXTZJI2HFEO43BAYYPVW3IQKFQJLVZXS2436IDTXN"
+      },
+      "tool": "sign",
+      "operation_id": "63a12e56-92d9-4872-80f5-9de0a8ee9162",
+      "grant_tx": "5f3aca37278779c7514c73ef462b1bcc4cd9017ff50a5182c14ebe888a1fcf80",
+      "rules_hash": "a172f3a10dfefdfbfa9f7847878f37396d95d5f1a416fe747b1ce664a6410fac",
+      "expires_at": "2027-01-02T11:56:37.469Z",
+      "grant_rules_url": "https://api.pera.sh/v1/public/grants/a172f3a10dfefdfbfa9f7847878f37396d95d5f1a416fe747b1ce664a6410fac"
+    },
+    {
+      "type": "tx",
+      "id": "auto-write",
+      "mode": "auto",
+      "title": "A note on the demo contract, inside the auto rules",
+      "sow": "D2.3, D2.9, O6",
+      "network": "stellar:testnet",
+      "hash": "789f1aadc67f1cbc95efd0b8c654a0a95fce5799fa37eedeb8082fd6ee096872",
+      "explorer": "https://stellar.expert/explorer/testnet/tx/789f1aadc67f1cbc95efd0b8c654a0a95fce5799fa37eedeb8082fd6ee096872",
+      "date": "2027-01-01",
+      "owner": "GAYG4TLSAYTL2JDGXTZJI2HFEO43BAYYPVW3IQKFQJLVZXS2436IDTXN",
+      "expect": {
+        "op": "invoke_host_function",
+        "contract": "CDYL5RROOS6CFAKC5KXVPX73RHQ2IGKQQFBGL6BJQPMTDQDLWXVBX5PJ",
+        "function": "ping"
+      },
+      "tool": "write",
+      "operation_id": "ff7c3835-06bd-4a7b-87ea-066fcae05864",
+      "grant_tx": "5f3aca37278779c7514c73ef462b1bcc4cd9017ff50a5182c14ebe888a1fcf80",
+      "rules_hash": "a172f3a10dfefdfbfa9f7847878f37396d95d5f1a416fe747b1ce664a6410fac",
+      "expires_at": "2027-01-02T11:56:37.469Z",
+      "grant_rules_url": "https://api.pera.sh/v1/public/grants/a172f3a10dfefdfbfa9f7847878f37396d95d5f1a416fe747b1ce664a6410fac"
+    },
+    {
+      "type": "tx",
+      "id": "auto-swap",
+      "mode": "auto",
+      "title": "2 XLM for test USDC on Soroswap, inside the auto rules",
+      "sow": "D2.4, D2.9, O6",
+      "network": "stellar:testnet",
+      "hash": "2169f26baf4f2b84bfb04f19738971280b6d2216326f63f411bb10ee3e358480",
+      "explorer": "https://stellar.expert/explorer/testnet/tx/2169f26baf4f2b84bfb04f19738971280b6d2216326f63f411bb10ee3e358480",
+      "date": "2027-01-01",
+      "owner": "GAYG4TLSAYTL2JDGXTZJI2HFEO43BAYYPVW3IQKFQJLVZXS2436IDTXN",
+      "expect": {
+        "op": "invoke_host_function",
+        "contract": "CCJUD55AG6W5HAI5LRVNKAE5WDP5XGZBUDS5WNTIVDU7O264UZZE7BRD",
+        "function": "swap_exact_tokens_for_tokens",
+        "recipient": "GAYG4TLSAYTL2JDGXTZJI2HFEO43BAYYPVW3IQKFQJLVZXS2436IDTXN"
+      },
+      "tool": "swap",
+      "operation_id": "990f24fc-d98a-4710-8f2d-95428bf2e89e",
+      "route": "soroswap",
+      "grant_tx": "5f3aca37278779c7514c73ef462b1bcc4cd9017ff50a5182c14ebe888a1fcf80",
+      "rules_hash": "a172f3a10dfefdfbfa9f7847878f37396d95d5f1a416fe747b1ce664a6410fac",
+      "expires_at": "2027-01-02T11:56:37.469Z",
+      "grant_rules_url": "https://api.pera.sh/v1/public/grants/a172f3a10dfefdfbfa9f7847878f37396d95d5f1a416fe747b1ce664a6410fac"
+    },
+    {
+      "type": "tx",
+      "id": "auto-bridge",
+      "mode": "auto",
+      "title": "0.5 USDC burned for Base Sepolia, inside the auto rules",
+      "sow": "D2.5, D2.9, O6",
+      "network": "stellar:testnet",
+      "hash": "35a3e77c4c2bb9cbfad30350493fdf03853367da78882466fae8f1b4bb768a0f",
+      "explorer": "https://stellar.expert/explorer/testnet/tx/35a3e77c4c2bb9cbfad30350493fdf03853367da78882466fae8f1b4bb768a0f",
+      "date": "2027-01-01",
+      "owner": "GAYG4TLSAYTL2JDGXTZJI2HFEO43BAYYPVW3IQKFQJLVZXS2436IDTXN",
+      "expect": {
+        "op": "invoke_host_function",
+        "contract": "CDNG7HXAPBWICI2E3AUBP3YZWZELJLYSB6F5CC7WLDTLTHVM74SLRTHP",
+        "function": "deposit_for_burn",
+        "recipient": "0x521af1b34aa0acde1bfac08bcabc5b6cf25197d1"
+      },
+      "tool": "bridge",
+      "operation_id": "f4957baf-b8ee-46ad-9128-8981f25bfe34",
+      "bridge": {
+        "iris": "https://iris-api-sandbox.circle.com/v2/messages/27?transactionHash=35a3e77c4c2bb9cbfad30350493fdf03853367da78882466fae8f1b4bb768a0f",
+        "mint": "0xf414cf20e544ee077e67fc469f4fb41a95857217924f3e225256fe261cf6bc63",
+        "evm_address": "0x521af1b34aa0acde1bfac08bcabc5b6cf25197d1",
+        "registration": {
+          "message": "pera:bridge-destination\nRegister this EVM address as the only destination for USDC bridged out of my pera wallet.\nStellar account: GAYG4TLSAYTL2JDGXTZJI2HFEO43BAYYPVW3IQKFQJLVZXS2436IDTXN\nEVM address: 0x521af1b34aa0acde1bfac08bcabc5b6cf25197d1\nNetwork: Base Sepolia (CCTP domain 6)\nNonce: df7e1bbd1b92d09fb8df6584b2b63d88\nIssued at: 2027-01-01T11:52:41.337Z",
+          "signature": "fEgauQ/mZNTFxE3iBqDwLCVE+eNXsUy0AnwX4s2sUFl6gjw01+LvNerMQnJPtbJBanHqA1B0UT7xiOlzoHPdDg=="
+        }
+      },
+      "grant_tx": "5f3aca37278779c7514c73ef462b1bcc4cd9017ff50a5182c14ebe888a1fcf80",
+      "rules_hash": "a172f3a10dfefdfbfa9f7847878f37396d95d5f1a416fe747b1ce664a6410fac",
+      "expires_at": "2027-01-02T11:56:37.469Z",
+      "grant_rules_url": "https://api.pera.sh/v1/public/grants/a172f3a10dfefdfbfa9f7847878f37396d95d5f1a416fe747b1ce664a6410fac"
+    },
+    {
+      "type": "tx",
+      "id": "auto-mint",
+      "mode": "relayer",
+      "title": "The relayer mints the automatic 0.5 USDC on Base Sepolia",
+      "sow": "D2.6",
+      "network": "base-sepolia",
+      "hash": "0xf414cf20e544ee077e67fc469f4fb41a95857217924f3e225256fe261cf6bc63",
+      "explorer": "https://sepolia.basescan.org/tx/0xf414cf20e544ee077e67fc469f4fb41a95857217924f3e225256fe261cf6bc63",
+      "date": "2027-01-01",
+      "tool": "bridge",
+      "operation_id": "f4957baf-b8ee-46ad-9128-8981f25bfe34"
+    },
+    {
       "type": "link",
       "id": "demo",
       "kind": "demo",
