@@ -11,20 +11,18 @@ pera-mcp holds no keys and decides nothing. It forwards `tools/list` and `tools/
 - An agent token (`pat_…`) from the pera dashboard. The dashboard shows the commands below with your token and API address filled in.
 - Node.js 20 or later, for the stdio server.
 
-In the commands, `<api>` is the pera API address, for example `https://api.pera.sh`.
-
 ## Claude Code
 
 Claude Code speaks Streamable HTTP, so it can connect to pera directly, without this package:
 
 ```sh
-claude mcp add --transport http --scope user pera https://<api>/mcp --header "Authorization: Bearer pat_…"
+claude mcp add --transport http --scope user pera https://api.pera.sh/mcp --header "Authorization: Bearer pat_…"
 ```
 
 Through this package (stdio):
 
 ```sh
-claude mcp add --transport stdio --env PERA_TOKEN=pat_… --env PERA_API_URL=https://<api> --scope user pera -- npx -y pera-mcp@0.1.0
+claude mcp add --transport stdio --env PERA_TOKEN=pat_… --env PERA_API_URL=https://api.pera.sh --scope user pera -- npx -y pera-mcp@0.1.0
 ```
 
 ## Hermes
@@ -34,7 +32,7 @@ Hermes also connects over HTTP. In `~/.hermes/config.yaml`:
 ```yaml
 mcp_servers:
   pera:
-    url: "https://<api>/mcp"
+    url: "https://api.pera.sh/mcp"
     headers:
       Authorization: "Bearer ${PERA_TOKEN}"
     timeout: 300
@@ -49,7 +47,7 @@ PERA_TOKEN=pat_…
 
 ## Other MCP clients
 
-Over HTTP: `https://<api>/mcp` with the header `Authorization: Bearer pat_…`. Through stdio:
+Over HTTP: `https://api.pera.sh/mcp` with the header `Authorization: Bearer pat_…`. Through stdio:
 
 ```json
 {
@@ -57,7 +55,7 @@ Over HTTP: `https://<api>/mcp` with the header `Authorization: Bearer pat_…`. 
     "pera": {
       "command": "npx",
       "args": ["-y", "pera-mcp@0.1.0"],
-      "env": { "PERA_TOKEN": "pat_…", "PERA_API_URL": "https://<api>" }
+      "env": { "PERA_TOKEN": "pat_…", "PERA_API_URL": "https://api.pera.sh" }
     }
   }
 }
@@ -68,7 +66,7 @@ Over HTTP: `https://<api>/mcp` with the header `Authorization: Bearer pat_…`. 
 | Variable | Required | Meaning |
 |---|---|---|
 | `PERA_TOKEN` | yes | Your agent token (`pat_…`). Sent only in the `Authorization` header: never in a URL, never in a log. |
-| `PERA_API_URL` | no | The pera API. Default `https://api.pera.sh`, the public demo API (a placeholder until the production address is fixed). `/mcp` is added to it. Must be https, except on localhost. |
+| `PERA_API_URL` | no | The pera API. Default `https://api.pera.sh`, the public testnet API. `/mcp` is added to it. Must be https, except on localhost. |
 
 Without `PERA_TOKEN`, or with a malformed setting, pera-mcp exits with code 2 and says why on stderr.
 
