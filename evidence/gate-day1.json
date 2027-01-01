@@ -1,0 +1,1163 @@
+{
+  "gate": "privy-signer-day1",
+  "createdAt": "2027-01-01T12:25:00.555Z",
+  "entries": [
+    {
+      "ts": "2027-01-01T12:25:00.555Z",
+      "step": "get",
+      "command": "get",
+      "appId": "cmyac0qwv00c00gjspceefggw",
+      "signerId": "td6djl3exg2t4vljdi1hi9aw",
+      "versions": {
+        "@privy-io/node": "0.43.0",
+        "@stellar/stellar-sdk": "17.5.0",
+        "node": "v22.23.3"
+      },
+      "walletId": "nepc3qvb3pu27tph8mq2qn0u",
+      "wallet": {
+        "id": "nepc3qvb3pu27tph8mq2qn0u",
+        "address": "GAYG4TLSAYTL2JDGXTZJI2HFEO43BAYYPVW3IQKFQJLVZXS2436IDTXN",
+        "chainType": "stellar",
+        "ownerId": "xr20hocd2knwxpbiob3x6q1k",
+        "additionalSigners": [
+          {
+            "signerId": "td6djl3exg2t4vljdi1hi9aw",
+            "overridePolicyIds": []
+          }
+        ],
+        "policyIds": [],
+        "createdAt": 1798724005069,
+        "exportedAt": null,
+        "importedAt": null,
+        "peraSignerListed": true,
+        "ownerQuorum": {
+          "id": "xr20hocd2knwxpbiob3x6q1k",
+          "userIds": [
+            "did:privy:cmyblu19w012v0gjvzv5u9vzd"
+          ],
+          "authorizationKeys": 0,
+          "nestedQuorums": [],
+          "threshold": 1
+        },
+        "linkedAccount": {
+          "id": "nepc3qvb3pu27tph8mq2qn0u",
+          "address": "GAYG4TLSAYTL2JDGXTZJI2HFEO43BAYYPVW3IQKFQJLVZXS2436IDTXN",
+          "chainType": "stellar",
+          "delegated": true,
+          "walletClientType": "privy",
+          "connectorType": "embedded",
+          "imported": false,
+          "recoveryMethod": "privy-v2",
+          "userCanSign": true,
+          "addressMatchesWallet": true,
+          "idMatchesWallet": true
+        }
+      },
+      "expected": "signer present",
+      "verdict": "pass",
+      "http": [
+        {
+          "startedAt": "2027-01-01T12:24:59.285Z",
+          "method": "GET",
+          "url": "https://api.privy.io/v1/wallets/nepc3qvb3pu27tph8mq2qn0u",
+          "requestHeaders": {
+            "authorization": "Basic [redacted]",
+            "privy-app-id": "cmyac0qwv00c00gjspceefggw"
+          },
+          "durationMs": 431,
+          "status": 200,
+          "responseHeaders": {
+            "cf-ray": "a731810b4f1c355c-IST",
+            "x-ratelimit-limit": "1000",
+            "x-ratelimit-remaining": "999",
+            "x-ratelimit-reset": "1798806300"
+          },
+          "responseHeaderNames": [
+            "cache-control",
+            "cf-cache-status",
+            "cf-ray",
+            "connection",
+            "content-encoding",
+            "content-type",
+            "date",
+            "etag",
+            "referrer-policy",
+            "server",
+            "set-cookie",
+            "set-cookie",
+            "strict-transport-security",
+            "transfer-encoding",
+            "x-content-type-options",
+            "x-frame-options",
+            "x-matched-path",
+            "x-ratelimit-limit",
+            "x-ratelimit-remaining",
+            "x-ratelimit-reset",
+            "x-redis-latency",
+            "x-vercel-cache",
+            "x-vercel-id"
+          ],
+          "responseBody": {
+            "id": "nepc3qvb3pu27tph8mq2qn0u",
+            "address": "GAYG4TLSAYTL2JDGXTZJI2HFEO43BAYYPVW3IQKFQJLVZXS2436IDTXN",
+            "public_key": "00306e4d720626bd2466bcf29468e523b9b083187d6db4414582575cde5ae6fc81",
+            "chain_type": "stellar",
+            "policy_ids": [],
+            "additional_signers": [
+              {
+                "signer_id": "td6djl3exg2t4vljdi1hi9aw",
+                "override_policy_ids": []
+              }
+            ],
+            "exported_at": null,
+            "imported_at": null,
+            "archived_at": null,
+            "created_at": 1798724005069,
+            "owner_id": "xr20hocd2knwxpbiob3x6q1k",
+            "parent_wallet_id": null,
+            "entity": {
+              "type": "user",
+              "id": "cmyblu19w012v0gjvzv5u9vzd"
+            }
+          }
+        },
+        {
+          "startedAt": "2027-01-01T12:24:59.727Z",
+          "method": "GET",
+          "url": "https://api.privy.io/v1/key_quorums/xr20hocd2knwxpbiob3x6q1k",
+          "requestHeaders": {
+            "authorization": "Basic [redacted]",
+            "privy-app-id": "cmyac0qwv00c00gjspceefggw"
+          },
+          "durationMs": 379,
+          "status": 200,
+          "responseHeaders": {
+            "cf-ray": "a731810d5cb9355c-IST",
+            "x-ratelimit-limit": "1000",
+            "x-ratelimit-remaining": "998",
+            "x-ratelimit-reset": "1798806300"
+          },
+          "responseHeaderNames": [
+            "cache-control",
+            "cf-cache-status",
+            "cf-ray",
+            "connection",
+            "content-encoding",
+            "content-type",
+            "date",
+            "etag",
+            "referrer-policy",
+            "server",
+            "set-cookie",
+            "set-cookie",
+            "strict-transport-security",
+            "transfer-encoding",
+            "x-content-type-options",
+            "x-frame-options",
+            "x-matched-path",
+            "x-ratelimit-limit",
+            "x-ratelimit-remaining",
+            "x-ratelimit-reset",
+            "x-redis-latency",
+            "x-vercel-cache",
+            "x-vercel-id"
+          ],
+          "responseBody": {
+            "id": "xr20hocd2knwxpbiob3x6q1k",
+            "display_name": null,
+            "authorization_threshold": 1,
+            "authorization_keys": [],
+            "user_ids": [
+              "did:privy:cmyblu19w012v0gjvzv5u9vzd"
+            ],
+            "key_quorum_ids": []
+          }
+        },
+        {
+          "startedAt": "2027-01-01T12:25:00.113Z",
+          "method": "GET",
+          "url": "https://api.privy.io/v1/users/did:privy:cmyblu19w012v0gjvzv5u9vzd",
+          "requestHeaders": {
+            "authorization": "Basic [redacted]",
+            "privy-app-id": "cmyac0qwv00c00gjspceefggw"
+          },
+          "durationMs": 436,
+          "status": 200,
+          "responseHeaders": {
+            "cf-ray": "a731810fdad3355c-IST",
+            "x-ratelimit-limit": "1000",
+            "x-ratelimit-remaining": "999",
+            "x-ratelimit-reset": "1798806310"
+          },
+          "responseHeaderNames": [
+            "access-control-allow-credentials",
+            "access-control-allow-origin",
+            "cache-control",
+            "cf-cache-status",
+            "cf-ray",
+            "connection",
+            "content-encoding",
+            "content-type",
+            "date",
+            "etag",
+            "referrer-policy",
+            "server",
+            "set-cookie",
+            "set-cookie",
+            "strict-transport-security",
+            "transfer-encoding",
+            "vary",
+            "x-content-type-options",
+            "x-frame-options",
+            "x-matched-path",
+            "x-ratelimit-limit",
+            "x-ratelimit-remaining",
+            "x-ratelimit-reset",
+            "x-redis-latency",
+            "x-vercel-cache",
+            "x-vercel-id"
+          ],
+          "responseBody": {
+            "omitted": "user record (personal data)",
+            "keys": [
+              "id",
+              "created_at",
+              "linked_accounts",
+              "mfa_methods",
+              "has_accepted_terms",
+              "is_guest",
+              "frozen_at"
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "ts": "2027-01-01T12:25:09.190Z",
+      "step": "4",
+      "command": "sign",
+      "appId": "cmyac0qwv00c00gjspceefggw",
+      "signerId": "td6djl3exg2t4vljdi1hi9aw",
+      "versions": {
+        "@privy-io/node": "0.43.0",
+        "@stellar/stellar-sdk": "17.5.0",
+        "node": "v22.23.3"
+      },
+      "walletId": "nepc3qvb3pu27tph8mq2qn0u",
+      "peraSignerListed": true,
+      "tx": {
+        "hashHex": "607fa2fe677e3e1dd6fdf6b2db6f4975eec5366c24122084e4bb41516ca0633d",
+        "envelopeXdr": "AAAAAgAAAAAwbk1yBia9JGa88pRo5SO5sIMYfW20QUWCV1zeWub8gQAAA+gAY8sxAAAAEAAAAAEAAAAAAAAAAAAAAABrN5xKAAAAAQAAABRwZXJhIGdhdGUgZGF5MSBzdGVwNAAAAAEAAAAAAAAAAQAAAAAwbk1yBia9JGa88pRo5SO5sIMYfW20QUWCV1zeWub8gQAAAAAAAAAAAJiWgAAAAAAAAAABWub8gQAAAEBpj4qevy8LmBy05bY4JTLd86U2vsxV0msUfTUrQFmqJHnRLy6HURfMJq5PGqk34aW5OznNjtLlueWz07DUI0EG",
+        "operation": "payment 1 XLM to self",
+        "memo": "pera gate day1 step4",
+        "feeStroops": 1000
+      },
+      "expected": "signature verifies, Horizon accepts the transaction",
+      "outcome": {
+        "kind": "signed",
+        "signatureHex": "698f8a9ebf2f0b981cb4e5b6382532ddf3a536becc55d26b147d352b4059aa2479d12f2e875117cc26ae4f1aa937e1a5b93b39cd8ed2e5b9e5b3d3b0d4234106",
+        "verifies": true
+      },
+      "horizon": {
+        "successful": true,
+        "verdict": "pass",
+        "hash": "607fa2fe677e3e1dd6fdf6b2db6f4975eec5366c24122084e4bb41516ca0633d",
+        "ledger": 6556529,
+        "explorer": "https://stellar.expert/explorer/testnet/tx/607fa2fe677e3e1dd6fdf6b2db6f4975eec5366c24122084e4bb41516ca0633d"
+      },
+      "verdict": "pass",
+      "http": [
+        {
+          "startedAt": "2027-01-01T12:25:01.364Z",
+          "method": "GET",
+          "url": "https://api.privy.io/v1/wallets/nepc3qvb3pu27tph8mq2qn0u",
+          "requestHeaders": {
+            "authorization": "Basic [redacted]",
+            "privy-app-id": "cmyac0qwv00c00gjspceefggw"
+          },
+          "durationMs": 378,
+          "status": 200,
+          "responseHeaders": {
+            "cf-ray": "a7318118491e559d-IST",
+            "x-ratelimit-limit": "1000",
+            "x-ratelimit-remaining": "998",
+            "x-ratelimit-reset": "1798806310"
+          },
+          "responseHeaderNames": [
+            "cache-control",
+            "cf-cache-status",
+            "cf-ray",
+            "connection",
+            "content-encoding",
+            "content-type",
+            "date",
+            "etag",
+            "referrer-policy",
+            "server",
+            "set-cookie",
+            "set-cookie",
+            "strict-transport-security",
+            "transfer-encoding",
+            "x-content-type-options",
+            "x-frame-options",
+            "x-matched-path",
+            "x-ratelimit-limit",
+            "x-ratelimit-remaining",
+            "x-ratelimit-reset",
+            "x-redis-latency",
+            "x-vercel-cache",
+            "x-vercel-id"
+          ],
+          "responseBody": {
+            "id": "nepc3qvb3pu27tph8mq2qn0u",
+            "address": "GAYG4TLSAYTL2JDGXTZJI2HFEO43BAYYPVW3IQKFQJLVZXS2436IDTXN",
+            "public_key": "00306e4d720626bd2466bcf29468e523b9b083187d6db4414582575cde5ae6fc81",
+            "chain_type": "stellar",
+            "policy_ids": [],
+            "additional_signers": [
+              {
+                "signer_id": "td6djl3exg2t4vljdi1hi9aw",
+                "override_policy_ids": []
+              }
+            ],
+            "exported_at": null,
+            "imported_at": null,
+            "archived_at": null,
+            "created_at": 1798724005069,
+            "owner_id": "xr20hocd2knwxpbiob3x6q1k",
+            "parent_wallet_id": null,
+            "entity": {
+              "type": "user",
+              "id": "cmyblu19w012v0gjvzv5u9vzd"
+            }
+          }
+        },
+        {
+          "startedAt": "2027-01-01T12:25:02.574Z",
+          "method": "POST",
+          "url": "https://api.privy.io/v1/wallets/nepc3qvb3pu27tph8mq2qn0u/raw_sign",
+          "requestHeaders": {
+            "authorization": "Basic [redacted]",
+            "content-type": "application/json",
+            "privy-app-id": "cmyac0qwv00c00gjspceefggw",
+            "privy-authorization-signature": "[1 signature(s) redacted]",
+            "privy-idempotency-key": "6c6f3ee654ee12c187000681a6f0592daa21cfac883caa05849a2ed4d908d9d6",
+            "privy-request-expiry": "1798806332570"
+          },
+          "requestBody": {
+            "params": {
+              "hash": "0x607fa2fe677e3e1dd6fdf6b2db6f4975eec5366c24122084e4bb41516ca0633d"
+            }
+          },
+          "durationMs": 262,
+          "status": 200,
+          "responseHeaders": {
+            "cf-ray": "a731811f2be7559d-IST",
+            "x-ratelimit-limit": "1000",
+            "x-ratelimit-remaining": "997",
+            "x-ratelimit-reset": "1798806310"
+          },
+          "responseHeaderNames": [
+            "cache-control",
+            "cf-cache-status",
+            "cf-ray",
+            "connection",
+            "content-encoding",
+            "content-type",
+            "date",
+            "etag",
+            "referrer-policy",
+            "server",
+            "set-cookie",
+            "set-cookie",
+            "strict-transport-security",
+            "transfer-encoding",
+            "x-content-type-options",
+            "x-frame-options",
+            "x-matched-path",
+            "x-ratelimit-limit",
+            "x-ratelimit-remaining",
+            "x-ratelimit-reset",
+            "x-redis-latency",
+            "x-vercel-cache",
+            "x-vercel-id"
+          ],
+          "responseBody": {
+            "method": "raw_sign",
+            "data": {
+              "signature": "[redacted]",
+              "encoding": "hex"
+            }
+          }
+        }
+      ]
+    },
+    {
+      "ts": "2027-01-01T12:25:46.471Z",
+      "step": "5",
+      "command": "after-remove",
+      "appId": "cmyac0qwv00c00gjspceefggw",
+      "signerId": "td6djl3exg2t4vljdi1hi9aw",
+      "versions": {
+        "@privy-io/node": "0.43.0",
+        "@stellar/stellar-sdk": "17.5.0",
+        "node": "v22.23.3"
+      },
+      "walletId": "nepc3qvb3pu27tph8mq2qn0u",
+      "attempt": "precondition",
+      "wallet": {
+        "id": "nepc3qvb3pu27tph8mq2qn0u",
+        "address": "GAYG4TLSAYTL2JDGXTZJI2HFEO43BAYYPVW3IQKFQJLVZXS2436IDTXN",
+        "chainType": "stellar",
+        "ownerId": "xr20hocd2knwxpbiob3x6q1k",
+        "additionalSigners": [],
+        "policyIds": [],
+        "createdAt": 1798724005069,
+        "exportedAt": null,
+        "importedAt": null,
+        "peraSignerListed": false
+      },
+      "expected": "additional_signers empty",
+      "listEmpty": true,
+      "http": [
+        {
+          "startedAt": "2027-01-01T12:25:45.794Z",
+          "method": "GET",
+          "url": "https://api.privy.io/v1/wallets/nepc3qvb3pu27tph8mq2qn0u",
+          "requestHeaders": {
+            "authorization": "Basic [redacted]",
+            "privy-app-id": "cmyac0qwv00c00gjspceefggw"
+          },
+          "durationMs": 666,
+          "status": 200,
+          "responseHeaders": {
+            "cf-ray": "a731822f4c09d606-IST",
+            "x-ratelimit-limit": "1000",
+            "x-ratelimit-remaining": "999",
+            "x-ratelimit-reset": "1798806350"
+          },
+          "responseHeaderNames": [
+            "cache-control",
+            "cf-cache-status",
+            "cf-ray",
+            "connection",
+            "content-encoding",
+            "content-type",
+            "date",
+            "etag",
+            "referrer-policy",
+            "server",
+            "set-cookie",
+            "set-cookie",
+            "strict-transport-security",
+            "transfer-encoding",
+            "x-content-type-options",
+            "x-frame-options",
+            "x-matched-path",
+            "x-ratelimit-limit",
+            "x-ratelimit-remaining",
+            "x-ratelimit-reset",
+            "x-redis-latency",
+            "x-vercel-cache",
+            "x-vercel-id"
+          ],
+          "responseBody": {
+            "id": "nepc3qvb3pu27tph8mq2qn0u",
+            "address": "GAYG4TLSAYTL2JDGXTZJI2HFEO43BAYYPVW3IQKFQJLVZXS2436IDTXN",
+            "public_key": "00306e4d720626bd2466bcf29468e523b9b083187d6db4414582575cde5ae6fc81",
+            "chain_type": "stellar",
+            "policy_ids": [],
+            "additional_signers": [],
+            "exported_at": null,
+            "imported_at": null,
+            "archived_at": null,
+            "created_at": 1798724005069,
+            "owner_id": "xr20hocd2knwxpbiob3x6q1k",
+            "parent_wallet_id": null,
+            "entity": {
+              "type": "user",
+              "id": "cmyblu19w012v0gjvzv5u9vzd"
+            }
+          }
+        }
+      ]
+    },
+    {
+      "ts": "2027-01-01T12:25:47.548Z",
+      "step": "5",
+      "command": "after-remove",
+      "appId": "cmyac0qwv00c00gjspceefggw",
+      "signerId": "td6djl3exg2t4vljdi1hi9aw",
+      "versions": {
+        "@privy-io/node": "0.43.0",
+        "@stellar/stellar-sdk": "17.5.0",
+        "node": "v22.23.3"
+      },
+      "walletId": "nepc3qvb3pu27tph8mq2qn0u",
+      "attempt": "t+0s",
+      "secondsSinceStart": 1,
+      "secondsSinceRemoval": 18,
+      "removedAt": "2027-01-01T12:25:30.000Z",
+      "probe": {
+        "hashHex": "835347c152d665289c35776efc69d7dc02b7a65dabd643c6b85fc82b10cd4d20",
+        "source": "self-payment",
+        "envelopeXdr": "AAAAAgAAAAAwbk1yBia9JGa88pRo5SO5sIMYfW20QUWCV1zeWub8gQAAA+gAY8syAAAAEgAAAAEAAAAAAAAAAAAAAABrN5x3AAAAAQAAABhwZXJhIGdhdGUgZGF5MSBzdGVwNSB0KzAAAAABAAAAAAAAAAEAAAAAMG5NcgYmvSRmvPKUaOUjubCDGH1ttEFFgldc3lrm/IEAAAAAAAAAAACYloAAAAAAAAAAAA=="
+      },
+      "expected": "refused (signer_missing)",
+      "outcome": {
+        "kind": "refused",
+        "code": "signer_missing",
+        "message": "Privy refused pera's authorization key for this wallet",
+        "status": 401,
+        "requestId": "a7318235f859d606-IST"
+      },
+      "verdict": "pass",
+      "http": [
+        {
+          "startedAt": "2027-01-01T12:25:47.188Z",
+          "method": "POST",
+          "url": "https://api.privy.io/v1/wallets/nepc3qvb3pu27tph8mq2qn0u/raw_sign",
+          "requestHeaders": {
+            "authorization": "Basic [redacted]",
+            "content-type": "application/json",
+            "privy-app-id": "cmyac0qwv00c00gjspceefggw",
+            "privy-authorization-signature": "[1 signature(s) redacted]",
+            "privy-idempotency-key": "86a8e0966c010e747a6647a60bdb0d2e0f6cca2f42489479d83f70a52403e134",
+            "privy-request-expiry": "1798806377183"
+          },
+          "requestBody": {
+            "params": {
+              "hash": "0x835347c152d665289c35776efc69d7dc02b7a65dabd643c6b85fc82b10cd4d20"
+            }
+          },
+          "durationMs": 271,
+          "status": 401,
+          "responseHeaders": {
+            "cf-ray": "a7318235f859d606-IST",
+            "x-ratelimit-limit": "1000",
+            "x-ratelimit-remaining": "996",
+            "x-ratelimit-reset": "1798806350"
+          },
+          "responseHeaderNames": [
+            "cache-control",
+            "cf-cache-status",
+            "cf-ray",
+            "connection",
+            "content-length",
+            "content-type",
+            "date",
+            "etag",
+            "referrer-policy",
+            "server",
+            "set-cookie",
+            "set-cookie",
+            "strict-transport-security",
+            "x-content-type-options",
+            "x-frame-options",
+            "x-matched-path",
+            "x-ratelimit-limit",
+            "x-ratelimit-remaining",
+            "x-ratelimit-reset",
+            "x-redis-latency",
+            "x-vercel-cache",
+            "x-vercel-id"
+          ],
+          "responseBody": {
+            "error": "No valid authorization signatures were provided. Your payload may be malformed or your signing keys may be incorrect or expired. Docs: https://docs.privy.io/api-reference/authorization-signatures"
+          }
+        }
+      ]
+    },
+    {
+      "ts": "2027-01-01T12:26:31.040Z",
+      "step": "5",
+      "command": "after-remove",
+      "appId": "cmyac0qwv00c00gjspceefggw",
+      "signerId": "td6djl3exg2t4vljdi1hi9aw",
+      "versions": {
+        "@privy-io/node": "0.43.0",
+        "@stellar/stellar-sdk": "17.5.0",
+        "node": "v22.23.3"
+      },
+      "walletId": "nepc3qvb3pu27tph8mq2qn0u",
+      "attempt": "t+60s",
+      "secondsSinceStart": 45,
+      "secondsSinceRemoval": 61,
+      "removedAt": "2027-01-01T12:25:30.000Z",
+      "probe": {
+        "hashHex": "045ceb2e7ac1e4accbc2c6a416132b973689fb4f7ae4dfad0a3a2dbb8f3f08b7",
+        "source": "self-payment",
+        "envelopeXdr": "AAAAAgAAAAAwbk1yBia9JGa88pRo5SO5sIMYfW20QUWCV1zeWub8gQAAA+gAY8syAAAAEgAAAAEAAAAAAAAAAAAAAABrN5yiAAAAAQAAABlwZXJhIGdhdGUgZGF5MSBzdGVwNSB0KzYwAAAAAAAAAQAAAAAAAAABAAAAADBuTXIGJr0kZrzylGjlI7mwgxh9bbRBRYJXXN5a5vyBAAAAAAAAAAAAmJaAAAAAAAAAAAA="
+      },
+      "expected": "refused (signer_missing)",
+      "outcome": {
+        "kind": "refused",
+        "code": "signer_missing",
+        "message": "Privy refused pera's authorization key for this wallet",
+        "status": 401,
+        "requestId": "a73183466a3c9cd2-IST"
+      },
+      "verdict": "pass",
+      "http": [
+        {
+          "startedAt": "2027-01-01T12:26:30.686Z",
+          "method": "POST",
+          "url": "https://api.privy.io/v1/wallets/nepc3qvb3pu27tph8mq2qn0u/raw_sign",
+          "requestHeaders": {
+            "authorization": "Basic [redacted]",
+            "content-type": "application/json",
+            "privy-app-id": "cmyac0qwv00c00gjspceefggw",
+            "privy-authorization-signature": "[1 signature(s) redacted]",
+            "privy-idempotency-key": "32786888e118c3bc9fb9377d5dd99fda80ef17cac0f797c4f34431c6ac84bfdb",
+            "privy-request-expiry": "1798806420680"
+          },
+          "requestBody": {
+            "params": {
+              "hash": "0x045ceb2e7ac1e4accbc2c6a416132b973689fb4f7ae4dfad0a3a2dbb8f3f08b7"
+            }
+          },
+          "durationMs": 348,
+          "status": 401,
+          "responseHeaders": {
+            "cf-ray": "a73183466a3c9cd2-IST",
+            "x-ratelimit-limit": "1000",
+            "x-ratelimit-remaining": "999",
+            "x-ratelimit-reset": "1798806400"
+          },
+          "responseHeaderNames": [
+            "cache-control",
+            "cf-cache-status",
+            "cf-ray",
+            "connection",
+            "content-length",
+            "content-type",
+            "date",
+            "etag",
+            "referrer-policy",
+            "server",
+            "set-cookie",
+            "set-cookie",
+            "strict-transport-security",
+            "x-content-type-options",
+            "x-frame-options",
+            "x-matched-path",
+            "x-ratelimit-limit",
+            "x-ratelimit-remaining",
+            "x-ratelimit-reset",
+            "x-redis-latency",
+            "x-vercel-cache",
+            "x-vercel-id"
+          ],
+          "responseBody": {
+            "error": "No valid authorization signatures were provided. Your payload may be malformed or your signing keys may be incorrect or expired. Docs: https://docs.privy.io/api-reference/authorization-signatures"
+          }
+        }
+      ]
+    },
+    {
+      "ts": "2027-01-01T12:30:31.907Z",
+      "step": "5",
+      "command": "after-remove",
+      "appId": "cmyac0qwv00c00gjspceefggw",
+      "signerId": "td6djl3exg2t4vljdi1hi9aw",
+      "versions": {
+        "@privy-io/node": "0.43.0",
+        "@stellar/stellar-sdk": "17.5.0",
+        "node": "v22.23.3"
+      },
+      "walletId": "nepc3qvb3pu27tph8mq2qn0u",
+      "attempt": "t+300s",
+      "secondsSinceStart": 285,
+      "secondsSinceRemoval": 302,
+      "removedAt": "2027-01-01T12:25:30.000Z",
+      "probe": {
+        "hashHex": "72654c6b367d4ac9366b0527a67d6af9f9c9122d3100664070ee6f09b5e16364",
+        "source": "self-payment",
+        "envelopeXdr": "AAAAAgAAAAAwbk1yBia9JGa88pRo5SO5sIMYfW20QUWCV1zeWub8gQAAA+gAY8syAAAAEgAAAAEAAAAAAAAAAAAAAABrN52TAAAAAQAAABpwZXJhIGdhdGUgZGF5MSBzdGVwNSB0KzMwMAAAAAAAAQAAAAAAAAABAAAAADBuTXIGJr0kZrzylGjlI7mwgxh9bbRBRYJXXN5a5vyBAAAAAAAAAAAAmJaAAAAAAAAAAAA="
+      },
+      "expected": "refused (signer_missing)",
+      "outcome": {
+        "kind": "refused",
+        "code": "signer_missing",
+        "message": "Privy refused pera's authorization key for this wallet",
+        "status": 401,
+        "requestId": "a73189270de11eea-IST"
+      },
+      "verdict": "pass",
+      "http": [
+        {
+          "startedAt": "2027-01-01T12:30:31.283Z",
+          "method": "POST",
+          "url": "https://api.privy.io/v1/wallets/nepc3qvb3pu27tph8mq2qn0u/raw_sign",
+          "requestHeaders": {
+            "authorization": "Basic [redacted]",
+            "content-type": "application/json",
+            "privy-app-id": "cmyac0qwv00c00gjspceefggw",
+            "privy-authorization-signature": "[1 signature(s) redacted]",
+            "privy-idempotency-key": "3526b8e26f78a8e1922c260a69cff2eacc3e6bfbe3bacf0260e1003a91994dcb",
+            "privy-request-expiry": "1798806661276"
+          },
+          "requestBody": {
+            "params": {
+              "hash": "0x72654c6b367d4ac9366b0527a67d6af9f9c9122d3100664070ee6f09b5e16364"
+            }
+          },
+          "durationMs": 618,
+          "status": 401,
+          "responseHeaders": {
+            "cf-ray": "a73189270de11eea-IST",
+            "x-ratelimit-limit": "1000",
+            "x-ratelimit-remaining": "999",
+            "x-ratelimit-reset": "1798806640"
+          },
+          "responseHeaderNames": [
+            "cache-control",
+            "cf-cache-status",
+            "cf-ray",
+            "connection",
+            "content-length",
+            "content-type",
+            "date",
+            "etag",
+            "referrer-policy",
+            "server",
+            "set-cookie",
+            "set-cookie",
+            "strict-transport-security",
+            "x-content-type-options",
+            "x-frame-options",
+            "x-matched-path",
+            "x-ratelimit-limit",
+            "x-ratelimit-remaining",
+            "x-ratelimit-reset",
+            "x-redis-latency",
+            "x-vercel-cache",
+            "x-vercel-id"
+          ],
+          "responseBody": {
+            "error": "No valid authorization signatures were provided. Your payload may be malformed or your signing keys may be incorrect or expired. Docs: https://docs.privy.io/api-reference/authorization-signatures"
+          }
+        }
+      ]
+    },
+    {
+      "ts": "2027-01-01T12:30:31.914Z",
+      "step": "5",
+      "command": "after-remove",
+      "appId": "cmyac0qwv00c00gjspceefggw",
+      "signerId": "td6djl3exg2t4vljdi1hi9aw",
+      "versions": {
+        "@privy-io/node": "0.43.0",
+        "@stellar/stellar-sdk": "17.5.0",
+        "node": "v22.23.3"
+      },
+      "walletId": "nepc3qvb3pu27tph8mq2qn0u",
+      "attempt": "summary",
+      "listEmpty": true,
+      "attempts": [
+        {
+          "delaySec": 0,
+          "outcome": "refused: signer_missing 401 (request a7318235f859d606-IST)",
+          "verdict": "pass",
+          "secondsSinceRemoval": 18
+        },
+        {
+          "delaySec": 60,
+          "outcome": "refused: signer_missing 401 (request a73183466a3c9cd2-IST)",
+          "verdict": "pass",
+          "secondsSinceRemoval": 61
+        },
+        {
+          "delaySec": 300,
+          "outcome": "refused: signer_missing 401 (request a73189270de11eea-IST)",
+          "verdict": "pass",
+          "secondsSinceRemoval": 302
+        }
+      ],
+      "verdict": "pass",
+      "http": []
+    },
+    {
+      "ts": "2027-01-01T12:30:47.875Z",
+      "step": "2",
+      "command": "negative",
+      "appId": "cmyac0qwv00c00gjspceefggw",
+      "signerId": "td6djl3exg2t4vljdi1hi9aw",
+      "versions": {
+        "@privy-io/node": "0.43.0",
+        "@stellar/stellar-sdk": "17.5.0",
+        "node": "v22.23.3"
+      },
+      "walletId": "nepc3qvb3pu27tph8mq2qn0u",
+      "attempt": "precondition",
+      "wallet": {
+        "id": "nepc3qvb3pu27tph8mq2qn0u",
+        "address": "GAYG4TLSAYTL2JDGXTZJI2HFEO43BAYYPVW3IQKFQJLVZXS2436IDTXN",
+        "chainType": "stellar",
+        "ownerId": "xr20hocd2knwxpbiob3x6q1k",
+        "additionalSigners": [],
+        "policyIds": [],
+        "createdAt": 1798724005069,
+        "exportedAt": null,
+        "importedAt": null,
+        "peraSignerListed": false,
+        "ownerQuorum": {
+          "id": "xr20hocd2knwxpbiob3x6q1k",
+          "userIds": [
+            "did:privy:cmyblu19w012v0gjvzv5u9vzd"
+          ],
+          "authorizationKeys": 0,
+          "nestedQuorums": [],
+          "threshold": 1
+        },
+        "linkedAccount": {
+          "id": "nepc3qvb3pu27tph8mq2qn0u",
+          "address": "GAYG4TLSAYTL2JDGXTZJI2HFEO43BAYYPVW3IQKFQJLVZXS2436IDTXN",
+          "chainType": "stellar",
+          "delegated": false,
+          "walletClientType": "privy",
+          "connectorType": "embedded",
+          "imported": false,
+          "recoveryMethod": "privy-v2",
+          "userCanSign": true,
+          "addressMatchesWallet": true,
+          "idMatchesWallet": true
+        }
+      },
+      "expected": "owner set, no additional signers",
+      "http": [
+        {
+          "startedAt": "2027-01-01T12:30:46.980Z",
+          "method": "GET",
+          "url": "https://api.privy.io/v1/wallets/nepc3qvb3pu27tph8mq2qn0u",
+          "requestHeaders": {
+            "authorization": "Basic [redacted]",
+            "privy-app-id": "cmyac0qwv00c00gjspceefggw"
+          },
+          "durationMs": 356,
+          "status": 200,
+          "responseHeaders": {
+            "cf-ray": "a73189884d3af51b-IST",
+            "x-ratelimit-limit": "1000",
+            "x-ratelimit-remaining": "999",
+            "x-ratelimit-reset": "1798806650"
+          },
+          "responseHeaderNames": [
+            "cache-control",
+            "cf-cache-status",
+            "cf-ray",
+            "connection",
+            "content-encoding",
+            "content-type",
+            "date",
+            "etag",
+            "referrer-policy",
+            "server",
+            "set-cookie",
+            "set-cookie",
+            "strict-transport-security",
+            "transfer-encoding",
+            "x-content-type-options",
+            "x-frame-options",
+            "x-matched-path",
+            "x-ratelimit-limit",
+            "x-ratelimit-remaining",
+            "x-ratelimit-reset",
+            "x-redis-latency",
+            "x-vercel-cache",
+            "x-vercel-id"
+          ],
+          "responseBody": {
+            "id": "nepc3qvb3pu27tph8mq2qn0u",
+            "address": "GAYG4TLSAYTL2JDGXTZJI2HFEO43BAYYPVW3IQKFQJLVZXS2436IDTXN",
+            "public_key": "00306e4d720626bd2466bcf29468e523b9b083187d6db4414582575cde5ae6fc81",
+            "chain_type": "stellar",
+            "policy_ids": [],
+            "additional_signers": [],
+            "exported_at": null,
+            "imported_at": null,
+            "archived_at": null,
+            "created_at": 1798724005069,
+            "owner_id": "xr20hocd2knwxpbiob3x6q1k",
+            "parent_wallet_id": null,
+            "entity": {
+              "type": "user",
+              "id": "cmyblu19w012v0gjvzv5u9vzd"
+            }
+          }
+        },
+        {
+          "startedAt": "2027-01-01T12:30:47.346Z",
+          "method": "GET",
+          "url": "https://api.privy.io/v1/key_quorums/xr20hocd2knwxpbiob3x6q1k",
+          "requestHeaders": {
+            "authorization": "Basic [redacted]",
+            "privy-app-id": "cmyac0qwv00c00gjspceefggw"
+          },
+          "durationMs": 231,
+          "status": 200,
+          "responseHeaders": {
+            "cf-ray": "a7318989fa41f51b-IST",
+            "x-ratelimit-limit": "1000",
+            "x-ratelimit-remaining": "998",
+            "x-ratelimit-reset": "1798806650"
+          },
+          "responseHeaderNames": [
+            "cache-control",
+            "cf-cache-status",
+            "cf-ray",
+            "connection",
+            "content-encoding",
+            "content-type",
+            "date",
+            "etag",
+            "referrer-policy",
+            "server",
+            "set-cookie",
+            "set-cookie",
+            "strict-transport-security",
+            "transfer-encoding",
+            "x-content-type-options",
+            "x-frame-options",
+            "x-matched-path",
+            "x-ratelimit-limit",
+            "x-ratelimit-remaining",
+            "x-ratelimit-reset",
+            "x-redis-latency",
+            "x-vercel-cache",
+            "x-vercel-id"
+          ],
+          "responseBody": {
+            "id": "xr20hocd2knwxpbiob3x6q1k",
+            "display_name": null,
+            "authorization_threshold": 1,
+            "authorization_keys": [],
+            "user_ids": [
+              "did:privy:cmyblu19w012v0gjvzv5u9vzd"
+            ],
+            "key_quorum_ids": []
+          }
+        },
+        {
+          "startedAt": "2027-01-01T12:30:47.583Z",
+          "method": "GET",
+          "url": "https://api.privy.io/v1/users/did:privy:cmyblu19w012v0gjvzv5u9vzd",
+          "requestHeaders": {
+            "authorization": "Basic [redacted]",
+            "privy-app-id": "cmyac0qwv00c00gjspceefggw"
+          },
+          "durationMs": 287,
+          "status": 200,
+          "responseHeaders": {
+            "cf-ray": "a731898b7e60f51b-IST",
+            "x-ratelimit-limit": "1000",
+            "x-ratelimit-remaining": "997",
+            "x-ratelimit-reset": "1798806650"
+          },
+          "responseHeaderNames": [
+            "access-control-allow-credentials",
+            "access-control-allow-origin",
+            "cache-control",
+            "cf-cache-status",
+            "cf-ray",
+            "connection",
+            "content-encoding",
+            "content-type",
+            "date",
+            "etag",
+            "referrer-policy",
+            "server",
+            "set-cookie",
+            "strict-transport-security",
+            "transfer-encoding",
+            "vary",
+            "x-content-type-options",
+            "x-frame-options",
+            "x-matched-path",
+            "x-ratelimit-limit",
+            "x-ratelimit-remaining",
+            "x-ratelimit-reset",
+            "x-redis-latency",
+            "x-vercel-cache",
+            "x-vercel-id"
+          ],
+          "responseBody": {
+            "omitted": "user record (personal data)",
+            "keys": [
+              "id",
+              "created_at",
+              "linked_accounts",
+              "mfa_methods",
+              "has_accepted_terms",
+              "is_guest",
+              "frozen_at"
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "ts": "2027-01-01T12:30:49.283Z",
+      "step": "2",
+      "command": "negative",
+      "appId": "cmyac0qwv00c00gjspceefggw",
+      "signerId": "td6djl3exg2t4vljdi1hi9aw",
+      "versions": {
+        "@privy-io/node": "0.43.0",
+        "@stellar/stellar-sdk": "17.5.0",
+        "node": "v22.23.3"
+      },
+      "walletId": "nepc3qvb3pu27tph8mq2qn0u",
+      "attempt": "2a raw_sign without authorization",
+      "probe": {
+        "hashHex": "f32051e2fda00a3e2a5f1f2c75794749d5e322d9d39aaed2f8c2376d0b551321",
+        "source": "self-payment",
+        "envelopeXdr": "AAAAAgAAAAAwbk1yBia9JGa88pRo5SO5sIMYfW20QUWCV1zeWub8gQAAA+gAY8syAAAAEgAAAAEAAAAAAAAAAAAAAABrN52kAAAAAQAAABRwZXJhIGdhdGUgZGF5MSBzdGVwMgAAAAEAAAAAAAAAAQAAAAAwbk1yBia9JGa88pRo5SO5sIMYfW20QUWCV1zeWub8gQAAAAAAAAAAAJiWgAAAAAAAAAAA"
+      },
+      "expected": "refused (authorization)",
+      "outcome": {
+        "kind": "refused",
+        "code": "signer_missing",
+        "message": "Privy refused pera's authorization key for this wallet",
+        "status": 401,
+        "requestId": "a7318993ce9df51b-IST"
+      },
+      "verdict": "pass",
+      "http": [
+        {
+          "startedAt": "2027-01-01T12:30:48.810Z",
+          "method": "POST",
+          "url": "https://api.privy.io/v1/wallets/nepc3qvb3pu27tph8mq2qn0u/raw_sign",
+          "requestHeaders": {
+            "authorization": "Basic [redacted]",
+            "content-type": "application/json",
+            "privy-app-id": "cmyac0qwv00c00gjspceefggw",
+            "privy-idempotency-key": "b9421dab056838577bea6bff625567eca55737bbebb1b91b3aad7c60f198aa48",
+            "privy-request-expiry": "1798806678807"
+          },
+          "requestBody": {
+            "params": {
+              "hash": "0xf32051e2fda00a3e2a5f1f2c75794749d5e322d9d39aaed2f8c2376d0b551321"
+            }
+          },
+          "durationMs": 470,
+          "status": 401,
+          "responseHeaders": {
+            "cf-ray": "a7318993ce9df51b-IST",
+            "x-ratelimit-limit": "1000",
+            "x-ratelimit-remaining": "996",
+            "x-ratelimit-reset": "1798806650"
+          },
+          "responseHeaderNames": [
+            "cache-control",
+            "cf-cache-status",
+            "cf-ray",
+            "connection",
+            "content-length",
+            "content-type",
+            "date",
+            "etag",
+            "referrer-policy",
+            "server",
+            "set-cookie",
+            "strict-transport-security",
+            "x-content-type-options",
+            "x-frame-options",
+            "x-matched-path",
+            "x-ratelimit-limit",
+            "x-ratelimit-remaining",
+            "x-ratelimit-reset",
+            "x-redis-latency",
+            "x-vercel-cache",
+            "x-vercel-id"
+          ],
+          "responseBody": {
+            "error": "Missing `privy-authorization-signature` header or no signatures provided. Learn more about authorization signatures here: https://docs.privy.io/api-reference/authorization-signatures"
+          }
+        }
+      ]
+    },
+    {
+      "ts": "2027-01-01T12:30:49.641Z",
+      "step": "2",
+      "command": "negative",
+      "appId": "cmyac0qwv00c00gjspceefggw",
+      "signerId": "td6djl3exg2t4vljdi1hi9aw",
+      "versions": {
+        "@privy-io/node": "0.43.0",
+        "@stellar/stellar-sdk": "17.5.0",
+        "node": "v22.23.3"
+      },
+      "walletId": "nepc3qvb3pu27tph8mq2qn0u",
+      "attempt": "2b raw_sign with pera's key before addSigners",
+      "probe": {
+        "hashHex": "f32051e2fda00a3e2a5f1f2c75794749d5e322d9d39aaed2f8c2376d0b551321",
+        "source": "self-payment",
+        "envelopeXdr": "AAAAAgAAAAAwbk1yBia9JGa88pRo5SO5sIMYfW20QUWCV1zeWub8gQAAA+gAY8syAAAAEgAAAAEAAAAAAAAAAAAAAABrN52kAAAAAQAAABRwZXJhIGdhdGUgZGF5MSBzdGVwMgAAAAEAAAAAAAAAAQAAAAAwbk1yBia9JGa88pRo5SO5sIMYfW20QUWCV1zeWub8gQAAAAAAAAAAAJiWgAAAAAAAAAAA"
+      },
+      "expected": "refused (authorization)",
+      "outcome": {
+        "kind": "refused",
+        "code": "signer_missing",
+        "message": "Privy refused pera's authorization key for this wallet",
+        "status": 401,
+        "requestId": "a73189963d7ef51b-IST"
+      },
+      "verdict": "pass",
+      "http": [
+        {
+          "startedAt": "2027-01-01T12:30:49.288Z",
+          "method": "POST",
+          "url": "https://api.privy.io/v1/wallets/nepc3qvb3pu27tph8mq2qn0u/raw_sign",
+          "requestHeaders": {
+            "authorization": "Basic [redacted]",
+            "content-type": "application/json",
+            "privy-app-id": "cmyac0qwv00c00gjspceefggw",
+            "privy-authorization-signature": "[1 signature(s) redacted]",
+            "privy-idempotency-key": "7f2c25f262b9498d2a04bdee28440a9b9c2220f59c9f4e964e2b7f05b4e7a5ba",
+            "privy-request-expiry": "1798806679285"
+          },
+          "requestBody": {
+            "params": {
+              "hash": "0xf32051e2fda00a3e2a5f1f2c75794749d5e322d9d39aaed2f8c2376d0b551321"
+            }
+          },
+          "durationMs": 348,
+          "status": 401,
+          "responseHeaders": {
+            "cf-ray": "a73189963d7ef51b-IST",
+            "x-ratelimit-limit": "1000",
+            "x-ratelimit-remaining": "995",
+            "x-ratelimit-reset": "1798806650"
+          },
+          "responseHeaderNames": [
+            "cache-control",
+            "cf-cache-status",
+            "cf-ray",
+            "connection",
+            "content-length",
+            "content-type",
+            "date",
+            "etag",
+            "referrer-policy",
+            "server",
+            "set-cookie",
+            "strict-transport-security",
+            "x-content-type-options",
+            "x-frame-options",
+            "x-matched-path",
+            "x-ratelimit-limit",
+            "x-ratelimit-remaining",
+            "x-ratelimit-reset",
+            "x-redis-latency",
+            "x-vercel-cache",
+            "x-vercel-id"
+          ],
+          "responseBody": {
+            "error": "No valid authorization signatures were provided. Your payload may be malformed or your signing keys may be incorrect or expired. Docs: https://docs.privy.io/api-reference/authorization-signatures"
+          }
+        }
+      ]
+    }
+  ]
+}

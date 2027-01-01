@@ -11,6 +11,18 @@ Privy documents server-side signers for EVM and Solana only, and `@privy-io/js-s
 
 Plan reference: §9 (Day 1), §5.6 (auto grant), §6.2 (browser steps), G6 (identity token only).
 
+## Result
+
+Run on 1 January 2027 with pera's Privy app and a testnet wallet. **Go: auto mode stays.** What Privy answered is in `evidence/gate-day1.json`.
+
+| Step | What happened | Result |
+|---|---|---|
+| 2 | With no signer on the wallet, `raw_sign` was refused with the app secret alone and with pera's key. Run after step 5, when the signer was gone again. | pass |
+| 3 | The owner turned auto mode on at pera.sh, and Privy then listed pera's key quorum on the wallet. The browser's own PATCH was not captured. | pass |
+| 4 | pera's key signed 1 XLM back to the wallet with no browser session: [`607fa2fe…`](https://stellar.expert/explorer/testnet/tx/607fa2fe677e3e1dd6fdf6b2db6f4975eec5366c24122084e4bb41516ca0633d). | pass |
+| 5 | The owner turned auto mode off, and pera's key was refused at once, after one minute and after five (HTTP 401). | pass |
+| 6, 7 | The identity token check and the key export. | not run |
+
 ## Roles
 
 | Who | Does |

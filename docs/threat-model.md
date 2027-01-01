@@ -2,7 +2,7 @@
 
 This document describes the code in this repository: the API, relayer, resource server, the `pera-mcp` package and the shared packages. Where it says "plan §n", it means a section of the implementation plan, which is kept outside this repository.
 
-Anything that depends on the Day-1 gate (docs/gate-day1.md) is marked **(not yet verified live)**. The gate has not been run, and `evidence/gate-day1.json` does not exist yet.
+The server half of the Day-1 gate (docs/gate-day1.md) ran on 1 January 2027: steps 2 to 5 passed, and `evidence/gate-day1.json` holds what Privy answered. Anything that depends on steps 6 and 7 is still marked **(not yet verified live)**.
 
 ## 1. Scope
 
@@ -25,8 +25,8 @@ The dashboard and the emergency page are in scope because they ask for the owner
 | Secret | Where it lives | What it can do | What it cannot do |
 |---|---|---|---|
 | **Owner's ed25519 key** | Privy's TEE, in a user-owned Stellar wallet. `POST /v1/me/bootstrap` records a wallet only if Privy reports this user as its only owner and it has no additional signers. | Sign any 32-byte hash for the owner's account, on any network. This works through the owner's browser session (`signRawHash`) and, once the owner adds it, through pera's signer. | Reach pera. It leaves the TEE only when the owner exports it (section 7). |
-| **pera's authorization key** (`PRIVY_AUTHORIZATION_KEY`, P-256) | Environment of the API process.<br>`pnpm check:custody` lets its name appear in code only under `packages/privy` and in tests, `scripts/spike-*` and `packages/*/testing`. `packages/privy/src/env.ts` is the only place that reads it.<br>Kept in a closure inside the gateway.<br>A bad key fails at boot, because the gateway test-signs a dummy payload.<br>The Privy SDK's logging is off, because its debug logs would print the authorization signature.<br>The logger redacts `authorization_private_keys` and `authorization_context`. | Authorize Privy `raw_sign` as the key quorum `PRIVY_SIGNER_ID` (threshold 1).<br>Privy honours it only on wallets whose owner added that key quorum as an additional signer.<br>The same key and quorum serve every user. | Sign for a wallet that does not have pera's signer (not yet verified live: gate step 2). It is not a Stellar key. |
-| **Privy app secret** (`PRIVY_APP_SECRET`) | Environment of the API process; used only by `packages/privy`. | Authenticate pera's calls to Privy's API: wallet and signer reads, and `raw_sign` requests. | Sign on its own. On a user-owned wallet, `raw_sign` also needs a valid authorization signature (not yet verified live: gate step 2). |
+| **pera's authorization key** (`PRIVY_AUTHORIZATION_KEY`, P-256) | Environment of the API process.<br>`pnpm check:custody` lets its name appear in code only under `packages/privy` and in tests, `scripts/spike-*` and `packages/*/testing`. `packages/privy/src/env.ts` is the only place that reads it.<br>Kept in a closure inside the gateway.<br>A bad key fails at boot, because the gateway test-signs a dummy payload.<br>The Privy SDK's logging is off, because its debug logs would print the authorization signature.<br>The logger redacts `authorization_private_keys` and `authorization_context`. | Authorize Privy `raw_sign` as the key quorum `PRIVY_SIGNER_ID` (threshold 1).<br>Privy honours it only on wallets whose owner added that key quorum as an additional signer.<br>The same key and quorum serve every user. | Sign for a wallet that does not have pera's signer (gate step 2). It is not a Stellar key. |
+| **Privy app secret** (`PRIVY_APP_SECRET`) | Environment of the API process; used only by `packages/privy`. | Authenticate pera's calls to Privy's API: wallet and signer reads, and `raw_sign` requests. | Sign on its own. On a user-owned wallet, `raw_sign` also needs a valid authorization signature (gate step 2). |
 | **Relayer gas key** (`RELAYER_EVM_PRIVATE_KEY`) | The relayer process only.<br>The API's `.env` loader skips `RELAYER_*` keys and `BASE_SEPOLIA_RPC_URL`, so with the shared local `.env` the key stays out of the API process. Deployments give each app its own environment.<br>`main.ts` deletes it from `process.env` after reading it.<br>`privateKeyToAccount` appears only in `apps/relayer` (custody check). | Pay Base Sepolia gas for `receiveMessage`. It holds testnet ETH only (G3). | Touch user funds. It is not a signer on any user account. A CCTP mint's recipient and amount come from the attested burn message, not from the relayer. |
 | **Agent tokens** (`pat_…`) | Shown once, at creation.<br>The database keeps only the SHA-256 (`agent_tokens.token_hash`).<br>Each token is 32 random bytes, base64url; at most 50 active per user; revocable; expires after 90 days by default, or after 1-365 days as the owner picks. | Call the MCP tools for one owner. Every call goes through the policy. With an active grant that lists the token's hash, allowed calls run without asking. | Reach `/v1`: any request there that carries a `pat_` token gets `403 pat_not_allowed`.<br>So an agent token cannot approve a card, change the policy, record a grant or register a bridge destination. |
 | **Dashboard session** (Privy identity token) | The owner's browser, sent as `Authorization: Bearer` on `/v1`.<br>Verified with Privy's `verifyIdentityToken`: ES256, issuer `privy.io`, audience the app id, expiry.<br>Verification keys come from Privy's JWKS or from `PRIVY_JWT_VERIFICATION_KEY`. A fetched JWKS is used for 60 min, then fetched again; while that fetch fails, the last fetched keys stay in use with no age limit (section 6).<br>Never stored or logged. | Act as the owner on `/v1`: approve and reject cards, create, record, activate and kill grants, change the policy, create and revoke agent tokens. | Be exchanged for the owner's key at Privy (expected; not yet verified live: gate step 6). pera never accepts the Privy access token (G6, below). |
@@ -67,7 +67,7 @@ A compromised API process has the capability, and so does anyone who holds both 
 | Signer | Mode | Permission (policy) | Capability (cryptography) |
 |---|---|---|---|
 | Owner | always | Not governed by pera. pera builds owner transactions (trustline, grant record, grant clear, kill) and approval cards.<br>`POST /v1/owner-tx/submit` relays only a transaction that `inspectOwnerTx` recognises as built by pera for this owner. pera checks the signature over a testnet hash it computes itself. | Any hash, on any network, through Privy (`signRawHash` in the owner's session). With the exported key, anything. |
-| pera | default (no active grant) | None.<br>A call that passes rules 1-3 becomes ask. The owner signs the parked hash in the dashboard. pera checks the signature against the owner's G address, then submits. | None.<br>pera's key quorum is not on the wallet, so Privy refuses `raw_sign` (not yet verified live: gate step 2).<br>Before calling `raw_sign`, the gateway also reads the wallet's signer list. If pera is missing, it stops with `signer_missing`. |
+| pera | default (no active grant) | None.<br>A call that passes rules 1-3 becomes ask. The owner signs the parked hash in the dashboard. pera checks the signature against the owner's G address, then submits. | None.<br>pera's key quorum is not on the wallet, so Privy refuses `raw_sign` (gate step 2).<br>Before calling `raw_sign`, the gateway also reads the wallet's signer list. If pera is missing, it stops with `signer_missing`. |
 | pera | inside an auto grant | Only calls for which `evaluate` returns allow (section 4). In short:<br>- the tool is auto in both the policy and the grant;<br>- the calling token is listed in the grant;<br>- every outflow is capped per call and per 24 h;<br>- every contract call, creditor and operation is allowed;<br>- `maxTime` ≤ now + 300 s and authorization entries ≤ 120 ledgers;<br>- fees and slippage are bounded.<br>Rules 1-3 still apply. | Wider. While pera's key quorum is on the wallet, the authorization key plus the app secret can have Privy sign *any* 32-byte hash with the owner's key. That includes:<br>- a `setOptions` that adds a signer or changes thresholds;<br>- an `accountMerge`;<br>- any SEP-53 message;<br>- a mainnet transaction hash (`raw_sign` does not know the network: G5).<br>This lasts until the owner removes the signer. Grant expiry does not end it (G2). |
 | Relayer | always | Mints only `bridge_transfers` rows that the API marked `burned`. The Iris message must be exactly that burn: domain 6, the row's recipient and amount, and pera's fixed sender, token, caller and finality. | Any Base Sepolia transaction from its gas account. No signature for the owner on Stellar or Base, and no way to change a mint's recipient or amount. |
 | x402 facilitator | `pay` | Receives one authorization entry for an exact USDC transfer to the offer's payee. pera checks the asset, payee, amount and `maxLedger` before signing. | Submit that one transfer before it expires. |
@@ -166,7 +166,7 @@ The hash of these rules is what the owner signs into `pera.grant`. Changing any 
 
 None of these steps needs pera's API, database or relayer.
 
-1. **Remove pera's signer** on the emergency page. It lives in a separate repository (`pera-acil`), on its own origin, and calls Privy's `removeSigners` directly (plan §6.2). After that, Privy refuses `raw_sign` with pera's key (not yet verified live: gate step 5 checks at t+0, +60 s and +300 s).
+1. **Remove pera's signer** on the emergency page. It lives in a separate repository (`pera-acil`), on its own origin, and calls Privy's `removeSigners` directly (plan §6.2). After that, Privy refuses `raw_sign` with pera's key (gate step 5: refused at t+0, +60 s and +300 s).
 
 2. **Run the browser half of the kill switch** on the emergency page. The page builds a transaction that deletes `pera.grant` and bumps the sequence, and sends it straight to Horizon (plan §6.2). The bump is `bumpTo = txSeq + 2^32`.
    - The bump makes every transaction signed but not yet submitted fail with `tx_bad_seq`. A transaction with a `minSeqNum` precondition is the exception; auto refuses those under condition n.
@@ -219,7 +219,7 @@ None of these steps needs pera's API, database or relayer.
 
 ### 8.1 G1: adding the signer is headless
 
-Privy shows no consent screen of its own when pera's key quorum is added. The consent screen is pera's dashboard. Privy accepts the change because the owner's browser session signs the wallet update (plan §2 G1; not yet verified live: gate step 3). A dashboard origin that runs hostile code could add the signer without a truthful screen (section 9).
+Privy shows no consent screen of its own when pera's key quorum is added. The consent screen is pera's dashboard. Privy accepts the change because the owner's browser session signs the wallet update (plan §2 G1; gate step 3 saw the change accepted, not the request itself). A dashboard origin that runs hostile code could add the signer without a truthful screen (section 9).
 
 ### 8.2 G2: pera cannot remove its own signer
 
@@ -363,15 +363,15 @@ Messages that start with `pera:` (after leading whitespace, case-insensitive) ar
 - the x402 facilitator, which sees one exact payment authorization;
 - Base Sepolia RPC: the relayer simulates before sending and treats only a successful receipt or a used nonce as a mint.
 
-## 10. Waiting for the Day-1 gate
+## 10. What rests on the Day-1 gate
 
-These claims rest on the gate in docs/gate-day1.md. Until its evidence exists, each is **(not yet verified live)**.
+These claims rest on the gate in docs/gate-day1.md. The ones without evidence are **(not yet verified live)**.
 
-| Claim | Gate step |
-|---|---|
-| Without pera's signer, Privy refuses `raw_sign`, both with the app secret alone and with pera's authorization key. | 2 |
-| `addSigners` adds pera's key quorum, keeps the existing signer list, and needs the owner's browser session. | 3 |
-| With pera's signer attached, `raw_sign` succeeds with no user session and yields a valid Stellar signature. | 4 |
-| After `removeSigners`, Privy refuses `raw_sign` at t+0, +60 s and +300 s. | 5 |
-| Privy refuses the identity token in `user_jwts`. | 6 |
-| `useExportWallet` gives 32 or 64 bytes of hex, and the first 32 bytes produce the wallet's G address. | 7 |
+| Claim | Gate step | Live |
+|---|---|---|
+| Without pera's signer, Privy refuses `raw_sign`, both with the app secret alone and with pera's authorization key. | 2 | verified |
+| `addSigners` adds pera's key quorum, keeps the existing signer list, and needs the owner's browser session. | 3 | partly: Privy accepted the change and listed the signer; the browser's request was not captured |
+| With pera's signer attached, `raw_sign` succeeds with no user session and yields a valid Stellar signature. | 4 | verified |
+| After `removeSigners`, Privy refuses `raw_sign` at t+0, +60 s and +300 s. | 5 | verified |
+| Privy refuses the identity token in `user_jwts`. | 6 | not yet |
+| `useExportWallet` gives 32 or 64 bytes of hex, and the first 32 bytes produce the wallet's G address. | 7 | not yet |
