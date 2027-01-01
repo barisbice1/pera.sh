@@ -57,7 +57,7 @@ A link (`type: "link"`) has `kind` (`demo`, `report`, `video`, `d1_recording`, `
 | iris | Iris attested exactly this burn: domain 27 to 6, mint recipient the registered address, sender the owner, and the manifest's mint when Iris records one |
 | registration | the message starts with `pera:`, names the owner and the EVM address, and carries the owner's SEP-53 signature |
 | message | the mint carried exactly the message Iris attested for the burn |
-| link | the URL answers 200; a YouTube link through oEmbed, which answers 200 only for a video that exists |
+| link | the URL answers 200; a YouTube link through oEmbed, which answers 200 only for a video that exists; an npm package page through the npm registry, because npmjs.com refuses anything but a browser |
 | retired | on every attempt neither `https://host/` nor `http://host/` gets an answer and nothing accepts a TCP connection on port 443 or 80: no DNS record, a refused connection or a connect timeout (ENOTFOUND, ECONNREFUSED, ETIMEDOUT, UND_ERR_CONNECT_TIMEOUT), while Horizon testnet answers, so a runner without network cannot pass it. Any HTTP answer (a 404 or a redirect included), TLS error or accepted connection counts as answering; a request that times out after connecting and other network errors prove nothing and fail |
 
 Text from the manifest and from upstream answers is escaped in docs/evidence.md and stripped of control characters in the console.

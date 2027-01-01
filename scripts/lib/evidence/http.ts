@@ -127,12 +127,34 @@ export function youtubeOembedUrl(url: string): string | null {
   return `https://www.youtube.com/oembed?format=json&url=${encodeURIComponent(u.href)}`;
 }
 
+const NPM_HOSTS = new Set(["npmjs.com", "www.npmjs.com"]);
+
+/**
+ * npmjs.com answers 403 to anything but a browser, so a package page is checked through npm's public
+ * registry, which answers 200 only for a version that is published.
+ */
+export function npmRegistryUrl(url: string): string | null {
+  const u = new URL(url);
+  if (!NPM_HOSTS.has(u.hostname)) return null;
+  const m = /^\/package\/((?:@[^/]+\/)?[^/@]+)(?:\/v\/([^/]+))?\/?$/.exec(u.pathname);
+  if (!m) return null;
+  return `https://registry.npmjs.org/${m[1]!.replace("/", "%2F")}/${m[2] ?? "latest"}`;
+}
+
+/** Where a link is really asked, when its own page cannot tell whether the thing exists. */
+function askedThrough(url: string): { url: string; via: string } {
+  const oembed = youtubeOembedUrl(url);
+  if (oembed) return { url: oembed, via: " (YouTube oEmbed)" };
+  const registry = npmRegistryUrl(url);
+  if (registry) return { url: registry, via: " (npm registry)" };
+  return { url, via: "" };
+}
+
 /** The link answers 200 (redirects followed). Only the status is read; the body is never downloaded. */
 export async function checkLink(url: string, o: HttpOptions): Promise<CheckResult> {
-  const oembed = youtubeOembedUrl(url);
-  const via = oembed ? " (YouTube oEmbed)" : "";
+  const { url: target, via } = askedThrough(url);
   try {
-    const res = await send(oembed ?? url, { redirect: "follow", headers: { accept: "*/*", "user-agent": USER_AGENT } }, o);
+    const res = await send(target, { redirect: "follow", headers: { accept: "*/*", "user-agent": USER_AGENT } }, o);
     void res.body?.cancel().catch(() => {});
     return res.status === 200 ? pass("link", `HTTP 200${via}`) : fail("link", `HTTP ${res.status}${via}`);
   } catch (e) {

@@ -41,6 +41,7 @@ import {
   type EvidenceReport,
   type TcpConnect,
   type TxResult,
+  npmRegistryUrl,
 } from "./lib/evidence";
 import { mdCode, mdLink, mdRelLink } from "./lib/evidence/text";
 
@@ -106,6 +107,7 @@ const BRIDGE_OP = "5d0c8a3e-6f1b-4c2a-9e7d-2b4f6a8c0e11";
 const RULES_URL = `https://api.pera.example/v1/public/grants/${"9".repeat(64)}`;
 const VIDEO = "https://www.youtube.com/watch?v=pera0demo01";
 const NPM = "https://www.npmjs.com/package/pera-mcp";
+const NPM_REGISTRY = "https://registry.npmjs.org/pera-mcp/latest";
 const HOSTS = ["perastellar.xyz", "api.perastellar.xyz"];
 const oembed = (url: string): string => `https://www.youtube.com/oembed?format=json&url=${encodeURIComponent(url)}`;
 /** A pattern for exactly this text. */
@@ -527,7 +529,7 @@ function world(): World {
     rpc: baseRpc(),
     web: new Map<string, Reply>([
       [oembed(VIDEO), { status: 200, body: { type: "video", title: "pera demo" } }],
-      [NPM, { status: 200, body: {} }],
+      [NPM_REGISTRY, { status: 200, body: {} }],
     ]),
     // No DNS record left: the state the check wants.
     hosts: new Map(HOSTS.map((h): [string, Reply] => [h, { error: "ENOTFOUND" }])),
@@ -721,10 +723,12 @@ describe("verifyEvidence", () => {
     const urls = net.requests.map((r) => r.url);
     expect(urls).toContain(oembed(VIDEO));
     expect(urls).not.toContain(VIDEO);
+    // npmjs.com refuses anything but a browser, so the package is asked from the registry.
+    expect(urls).not.toContain(NPM);
     expect(net.requests.filter((r) => r.url === "https://perastellar.xyz/").map((r) => r.redirect)).toEqual(["manual", "manual"]);
     expect(net.requests.filter((r) => r.url === "http://perastellar.xyz/").map((r) => r.redirect)).toEqual(["manual", "manual"]);
     expect(net.connects.filter((c) => c.startsWith("perastellar.xyz:")).sort()).toEqual(["perastellar.xyz:443", "perastellar.xyz:443", "perastellar.xyz:80", "perastellar.xyz:80"]);
-    expect(net.requests.find((r) => r.url === NPM)?.redirect).toBe("follow");
+    expect(net.requests.find((r) => r.url === NPM_REGISTRY)?.redirect).toBe("follow");
     expect(net.rpcCalls).toEqual(["eth_chainId", "eth_getTransactionReceipt", "eth_getTransactionByHash", "eth_getBlockByNumber"]);
   });
 
@@ -833,8 +837,8 @@ describe("verifyEvidence", () => {
       ["mint-ask.exists"],
       ["mint-ask.exists", exactly("Base Sepolia RPC: the answer is not this transaction's: its receipt is for transaction 0x62626262…")],
     ],
-    ["a link answers 404", (w) => void w.web.set(NPM, { status: 404 }), ["npm.link"], ["npm.link", /^HTTP 404$/]],
-    ["a link keeps answering 503", (w) => void w.web.set(NPM, { status: 503 }), ["npm.link"], ["npm.link", /^HTTP 503$/]],
+    ["a link answers 404", (w) => void w.web.set(NPM_REGISTRY, { status: 404 }), ["npm.link"], ["npm.link", /^HTTP 404 \(npm registry\)$/]],
+    ["a link keeps answering 503", (w) => void w.web.set(NPM_REGISTRY, { status: 503 }), ["npm.link"], ["npm.link", /^HTTP 503 \(npm registry\)$/]],
     ["the video is gone", (w) => void w.web.set(oembed(VIDEO), { status: 404 }), ["video.link"], ["video.link", /^HTTP 404 \(YouTube oEmbed\)$/]],
     ["a hackathon host still answers", (w) => void w.hosts.set("perastellar.xyz", { status: 200, body: "<html>" }), ["perastellar.xyz.retired"], ["perastellar.xyz.retired", /^still answers: HTTP 200$/]],
     ["a hackathon host answers 404", (w) => void w.hosts.set("api.perastellar.xyz", { status: 404 }), ["api.perastellar.xyz.retired"], ["api.perastellar.xyz.retired", /^still answers: HTTP 404$/]],
@@ -883,11 +887,19 @@ describe("verifyEvidence", () => {
     expect(checkOf(report, key).detail).toMatch(detail);
   });
 
+  it("asks the npm registry for a package page, and only for that", () => {
+    expect(npmRegistryUrl(NPM)).toBe(NPM_REGISTRY);
+    expect(npmRegistryUrl(`${NPM}/v/0.1.0`)).toBe("https://registry.npmjs.org/pera-mcp/0.1.0");
+    expect(npmRegistryUrl("https://npmjs.com/package/@pera/mcp")).toBe("https://registry.npmjs.org/@pera%2Fmcp/latest");
+    expect(npmRegistryUrl("https://www.npmjs.com/~someone")).toBeNull();
+    expect(npmRegistryUrl("https://example.com/package/pera-mcp")).toBeNull();
+  });
+
   it("retries a 5xx answer once", async () => {
     const w = world();
-    w.web.set(NPM, { status: 503 });
+    w.web.set(NPM_REGISTRY, { status: 503 });
     const { net } = await verify(w);
-    expect(net.requests.filter((r) => r.url === NPM)).toHaveLength(2);
+    expect(net.requests.filter((r) => r.url === NPM_REGISTRY)).toHaveLength(2);
   });
 
   it("counts a refused connection or a connect timeout as a retired host, on every attempt", async () => {
