@@ -28,7 +28,7 @@
     "typescript": "5.9.3"
   },
   "bin": {
-    "pera-mcp": "./dist/index.js"
+    "pera-mcp": "dist/index.js"
   },
   "files": [
     "dist",
