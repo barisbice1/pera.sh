@@ -28,4 +28,10 @@ Then ask the assistant something like "What is in my pera wallet?". If it answer
 
 ## Clients that only start local servers
 
-A small bridge called `pera-mcp` is in the repository, in [`apps/mcp`](https://github.com/barisbice1/pera.sh/tree/HEAD/apps/mcp). It runs on your computer, passes every call on to the same address and holds no key. It is not on npm yet, so for now you build it from source.
+Some assistants can only start a program on your computer. For those there is a small bridge on npm, [`pera-mcp`](https://www.npmjs.com/package/pera-mcp). It needs Node.js 20 or newer, passes every call on to the same address and holds no wallet key.
+
+```sh
+PERA_TOKEN=pat_… npx -y pera-mcp@0.1.0
+```
+
+Put that command and the token in the assistant's own settings, where it asks for a local or "stdio" server. The [source](https://github.com/barisbice1/pera.sh/tree/HEAD/apps/mcp) is in the repository.
