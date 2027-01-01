@@ -18,6 +18,7 @@ export {
   type SoroswapContractName,
   type SoroswapToken,
 } from "./soroswap-client";
+export { capInclusionFee, SOROSWAP_MAX_INCLUSION_FEE } from "./soroswap-fee";
 export { validateSoroswapXdr, type SoroswapXdrOptions, type SoroswapXdrProblemCode, type SoroswapXdrResult } from "./validate-soroswap";
 export { SOROSWAP_SWAP_ENTRYPOINTS, findSwapEntrypoint, type SoroswapContractKind, type SwapEntrypoint } from "./soroswap-abi";
 export { loadSoroswapContracts, resolveSoroswapToken, type SoroswapContracts } from "./soroswap-contracts";

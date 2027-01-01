@@ -3,7 +3,7 @@ import { stellarTxUrl } from "@pera/core/explorer";
 import { TEST_DB_TIMEOUT_MS } from "@pera/db/testing";
 import { defaultPolicy, evaluate, type GrantRules, type RequestFacts } from "@pera/policy";
 import { assemble, attachSignature, txHashHex } from "@pera/stellar";
-import { computeDestMin, createRequestQueue, createSoroswapClient, type FetchFn } from "@pera/swap";
+import { computeDestMin, createRequestQueue, createSoroswapClient, SOROSWAP_MAX_INCLUSION_FEE, type FetchFn } from "@pera/swap";
 import {
   OTHER_CONTRACT,
   PAIR,
@@ -133,6 +133,8 @@ type SwapXdrOptions = {
   minOutDelta?: bigint;
   /** Unix seconds; 0 for no upper bound. Default now + 180. */
   maxTime?: number;
+  /** Inclusion bid in stroops. Default 100. */
+  inclusionFee?: bigint;
 };
 
 /** A Soroswap-shaped swap the way /quote/build returns it: the owner's next sequence, source-account auth, simulated and assembled. */
@@ -148,7 +150,13 @@ function soroswapXdr(p: { owner: string; tokenIn: string; tokenOut: string; amou
   const op = Operation.invokeHostFunction({ func: xdr.HostFunction.hostFunctionTypeInvokeContract(call), auth: [auth] });
   const sequence = (tc.chain.sequenceOf(source) ?? 0n).toString();
   const raw = TransactionBuilder.fromXDR(classicTx({ source, ops: [op], sequence, maxTime: p.maxTime ?? nowSec() + 180 }), Networks.TESTNET) as Transaction;
-  return assemble(raw, buildSimulation({ minResourceFee: RESOURCE_FEE }, tc.chain.currentLedger().sequence)).toXDR();
+  const built = assemble(raw, buildSimulation({ minResourceFee: RESOURCE_FEE }, tc.chain.currentLedger().sequence)).toXDR();
+  if (p.inclusionFee === undefined) return built;
+  const envelope = xdr.TransactionEnvelope.fromXDR(built, "base64");
+  if (envelope.type !== "envelopeTypeTx") throw new Error("expected a v1 envelope");
+  const { sourceAccount, seqNum, cond, memo, operations, ext } = envelope.v1.tx;
+  const tx = new xdr.Transaction({ sourceAccount, fee: Number(RESOURCE_FEE + p.inclusionFee), seqNum, cond, memo, operations, ext });
+  return xdr.TransactionEnvelope.envelopeTypeTx(new xdr.TransactionV1Envelope({ tx, signatures: [] })).toXDR("base64");
 }
 
 /** POST /quote/build answer built from the quote sent back, for `from`. */
@@ -956,6 +964,17 @@ describe("policy", () => {
     const step = await swapTool.build(intent, 0, [], tctx);
     expect(await evaluateSteps(owner, caller, facts, [step], grant)).toMatchObject({ verdict: "allow", rule: "grant_allow" });
     expect(await evaluateSteps(owner, caller, facts, [step], null)).toMatchObject({ verdict: "ask", rule: "no_grant" });
+  });
+
+  it("lowers Soroswap's bid of a busy hour, so the fee does not stop the swap in auto", async () => {
+    const { owner, caller, grant } = await grantedOwner();
+    useMarket({ build: (body) => buildReply(body, { inclusionFee: 1_000_000n }) });
+    pools();
+    const tctx = toolContext(owner);
+    const { intent, facts } = await swapTool.resolve(input({ asset_in: "XLM", asset_out: SUSDC, amount: "1" }), tctx);
+    const step = await swapTool.build(intent, 0, [], tctx);
+    expect(step.effects.declaredFee).toBe((RESOURCE_FEE + SOROSWAP_MAX_INCLUSION_FEE).toString());
+    expect(await evaluateSteps(owner, caller, facts, [step], grant)).toMatchObject({ verdict: "allow", rule: "grant_allow" });
   });
 
   it("asks when slippage is above 500 bps, though the swap still builds", async () => {

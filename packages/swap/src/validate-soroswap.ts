@@ -47,8 +47,8 @@ type Problems = ValidationProblem<SoroswapXdrProblemCode>[];
 const INT = /^(0|[1-9][0-9]{0,38})$/;
 
 /**
- * Checks an XDR from POST /quote/build before anything else touches it (plan 5.4, A path). Any
- * problem means deny. The XDR is never re-prepared, so what is checked here is what gets signed:
+ * Checks an XDR from POST /quote/build (plan 5.4, A path), after capInclusionFee at most lowered its
+ * inclusion bid. Any problem means deny. The XDR is never re-prepared, so what is checked here is what gets signed:
  * - the source is the owner and the only operation is one invokeHostFunction with no foreign source;
  * - it calls a swap entrypoint of the env router or aggregator;
  * - the recipient argument (`to` / `user`) is the owner;

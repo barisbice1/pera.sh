@@ -1,8 +1,9 @@
 /**
  * Swap A path (plan 5.4, D2.4): Soroswap aggregator API. Quote (EXACT_IN, Soroswap pools only) →
- * /quote/build with `from` = the owner and never a recipient → validateSoroswapXdr → the owner
- * signs exactly those bytes. The XDR is never re-prepared or assembled: pera simulates it read-only
- * to decode its effects and throws the simulation away. A stale XDR is replaced by a new quote and
+ * /quote/build with `from` = the owner and never a recipient → capInclusionFee → validateSoroswapXdr →
+ * the owner signs exactly those bytes. The XDR is never re-prepared or assembled (only its inclusion
+ * bid may come down, before the check): pera simulates it read-only to decode its effects and throws
+ * the simulation away. A stale XDR is replaced by a new quote and
  * build, never patched.
  */
 import { fromStroops } from "@pera/core/amount";
@@ -12,6 +13,7 @@ import {
   SoroswapActionRequiredError,
   SOROSWAP_XDR_VALIDITY_SECONDS,
   assetContractId,
+  capInclusionFee,
   horizonAssetName,
   toClassicAsset,
   validateSoroswapXdr,
@@ -94,7 +96,7 @@ async function quoteAndBuild(setup: SoroswapSetup, base: QuoteTerms, tctx: ToolC
     throwIfAborted(tctx.signal);
     let envelope: string;
     try {
-      envelope = (await setup.client.build({ quote, from: owner })).xdr;
+      envelope = capInclusionFee((await setup.client.build({ quote, from: owner })).xdr);
     } catch (e) {
       if (e instanceof SoroswapActionRequiredError) return { kind: "action", quote: quoteFacts(quote), required: e };
       if (isPeraError(e) && e.code === "soroswap_quote_stale" && attempt < MAX_QUOTE_ATTEMPTS) continue;
